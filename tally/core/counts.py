@@ -9,20 +9,19 @@ from tally.core.records import (
     Error,
     Insert,
     Skip,
-    Source,
     Summary,
 )
 
 
-def accept_call(call: Call, existing: Call | None, source: Source = "claude") -> Insert | Skip | Conflict:
-    """A new key is inserted. For Codex, a seen key is a skip when its identity facts, model and counts
-    agree with the stored call, and a conflict otherwise; the timestamp is not an identity fact, so an
-    equal repeat with a later time still skips. Every other source keeps the older rule: a seen key is
-    a conflict, equal or not, until its own repeat task handles it.
+def accept_call(call: Call, existing: Call | None) -> Insert | Skip | Conflict:
+    """Apply the same rule to both sources.
+
+    Insert a new call. Skip a repeat when identity facts, model and counts agree, regardless of
+    timestamp. Otherwise, return a conflict.
     """
     if existing is None:
         return Insert()
-    if source == "codex" and (
+    if (
         call.source_turn_id == existing.source_turn_id
         and call.session_native_id == existing.session_native_id
         and call.thread_id == existing.thread_id
