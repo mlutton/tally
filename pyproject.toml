@@ -1,0 +1,13 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tally"
+version = "0.0.0"
+description = "Early; nothing is stable. Not published."
+requires-python = ">=3.12"
+dependencies = []
+
+[tool.setuptools]
+packages = ["tally", "tally.core", "tally.shell"]
