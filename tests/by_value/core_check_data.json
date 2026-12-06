@@ -1,0 +1,24 @@
+{
+  "root": "../..",
+  "core_folder": "tally/core",
+  "core_modules": [
+    "environment.py"
+  ],
+  "allowed_names": {
+    "collections.abc": [
+      "Mapping"
+    ]
+  },
+  "builtins_allowed": [
+    "dict",
+    "str"
+  ],
+  "dunder_exceptions": {
+    "__init__": "an error class calls super().__init__ with its message",
+    "__name__": "the name of a type, in a refusal's text (type(error).__name__)"
+  },
+  "private_exceptions": {
+    "self._x, cls._x": "a class reads its own private state",
+    "_name (one underscore, a bare name)": "a module's own helper, defined in the module; importing one from another module is refused"
+  }
+}
