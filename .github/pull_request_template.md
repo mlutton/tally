@@ -1,4 +1,4 @@
-*Opened by an AI agent (Claude); the repository owner reviews and merges.*
+*Opened by an AI agent; the repository owner reviews and merges.*
 
 ## Summary
 <!-- What changes and why, in a few lines. -->

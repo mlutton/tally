@@ -28,8 +28,7 @@
 # A test stage that ran no tests (no "Ran N tests" line, or N of 0) fails. Python's unittest
 # exits 5 after running nothing; this line does not rest on that.
 #
-# Time budget: the whole suite takes about 20 seconds locally for each version (as of
-# 2026-12-04); the budget is 300 seconds per stage, for a slow hosted runner.
+# Time budget: 300 seconds per stage, for a slow hosted runner.
 #
 # Exit codes:
 #   0  every stage passed
