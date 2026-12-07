@@ -1,0 +1,401 @@
+# Tally first subset
+
+## Functional core first
+
+The standard-library core receives plain values and returns facts, decisions or reason codes. Register each new module under `core_modules` when its file exists. Review each permit against the purity question in the docstring of `tests/by_value/test_the_core_has_no_effects.py` ("Add a name to `allowed_names` only after asking"). The copied check stays at its source. The data file also lists environment.py, collections.abc.Mapping, dict and str.
+
+| Core-check data key | Complete additions for this design |
+|---|---|
+| core_modules | records.py, counts.py, progress.py, identity.py, admission.py |
+| allowed_names | json: loads, JSONDecodeError. typing: NamedTuple. The shell serializes context JSON. |
+| builtins_allowed | all, any, bool, bytes, enumerate, float, int, isinstance, len, list, max, min, range, set, sorted, tuple, type. Use type only as a one-argument call. Do not use zip, sum, ord or frozenset; none is listed. |
+| Exception built-ins, in builtins_allowed | UnicodeDecodeError, ValueError, RecursionError. json.JSONDecodeError is permitted through allowed_names. |
+| dunder_exceptions, private_exceptions | No additions. |
+
+**Types.** Capitalized records below are `typing.NamedTuple` classes with fields in the stated order. All value types are defined in `tally/core/records.py` and imported from their defining module by the other core modules. Zero-field variants are empty named tuples. Use ordinary type aliases, no handwritten dunders. `Source` is str (claude or codex), `Json` is recursively null, bool, int, float, str, list[Json] or dict[str, Json], `JsonObject` is dict[str, Json], and `Counts` is tuple[int, int, int, int, int] in table-column order. UTC is str in the canonical format specified below. Reason is str from the command's closed list. All of these aliases are in records.py.
+
+| Value | Field list |
+|---|---|
+| Error | code: Reason |
+| Ignore, Insert, Skip, Start, ChangedFile, StopBeforeLine | No fields |
+| Conflict | code: Reason |
+| Continue, Advance | offset: int |
+| Session | native_id: str, parent_thread_id: str or None |
+| Call | key: str, source_turn_id: str or None, timestamp: UTC, model: str or None, counts: Counts, session_native_id: str, thread_id: str or None. Claude session_native_id is the record's sessionId; Codex uses payload.session_id and validates thread_id separately. |
+| ClaudeCall | call: Call, agent_id: str or None, is_sidechain: bool |
+| CodexCall | call: Call |
+| CodexContext | source_turn_id: str, model: str |
+| AgentInvocation | tool_use_id: str, message_id: str |
+| Layout | kind: str (claude_main, claude_child or codex_rollout), file_stem: str, parent_folder_id: str or None, agent_stem_id: str or None |
+| IdentityFacts | native_id: str, parent_thread_id: str or None, agent_id: str or None, is_sidechain: bool, thread_id: str or None |
+| SessionIdentity | key: str, parent_key: str or None |
+| Summary | call_count: int, counts: Counts, started_at: UTC or None, ended_at: UTC or None, known_model: str or None, has_distinct_models: bool, unresolved_count: int. Derive the stored model using the ordering below. |
+| SavedProgress | file_key: str, device: int, inode: int, next_offset: int, head_sha256: str, tail_sha256: str, observed_size: int, observed_mtime_ns: int |
+| ObservedFile | file_key: str, device: int, inode: int, size: int, mtime_ns: int, head_sha256: str, tail_sha256: str. Anchors cover the saved committed extent. |
+| RootFacts | is_symlink: bool, is_dir: bool |
+| DatabaseFacts | exists: bool, is_symlink: bool, under_root: bool, header: bytes (the first 100 bytes of an existing file) |
+| Create, Open | No fields |
+
+**Pure signatures.** Optional fields use `T | None`. Errors are returned values, except the private JSON hooks signal invalid data to decode_line with ValueError.
+
+| Module | Signatures and decisions |
+|---|---|
+| tally/core/records.py | `decode_line(data: bytes) -> JsonObject \| Error`. Use `json_object(pairs: list[tuple[str, Json]]) -> JsonObject` to reject duplicate keys and `reject_constant(text: str) -> None` to raise ValueError for nonstandard JSON constants. `normalize_timestamp(value: Json) -> UTC \| Error` accepts only the canonical UTC millisecond form, checking ASCII digits, separators, month/day (including leap years), and hour/minute/second ranges with integer arithmetic. No clock or datetime import. `is_synthetic(model: Json) -> bool` recognizes the exact sentinel. `is_claude_rollup(record: JsonObject) -> bool` recognizes attachment, cost-state and user result roll-ups. `is_claude_lineage(record: JsonObject) -> bool` recognizes derived-from, compact_boundary and compact-summary markers. `project_record(source: Source, record: JsonObject) -> Ignore \| Session \| ClaudeCall \| CodexContext \| CodexCall \| Error`. `project_agent_invocations(record: JsonObject) -> tuple[AgentInvocation, ...] \| Error` is the separate structural projection so an assistant record can yield both usage and link candidates. `refusal_line(code: Reason, ordinal: int) -> str` builds the refusal line with its fix sentence. |
+| tally/core/counts.py | `accept_call(call: Call, existing: Call \| None) -> Insert \| Skip \| Conflict`. Compare keys, native identity, counts and known Claude model. Codex uses its turn id and counts; leave model join independent. `add_counts(left: Counts, right: Counts) -> Counts \| Error`. `new_summary() -> Summary` returns zero calls, zero counts, absent timestamps and known model, False for has_distinct_models and zero unresolved calls. `update_summary(summary: Summary, accepted_call: Call) -> Summary \| Error` increments unresolved_count only for a null-model call. `stored_model(summary: Summary) -> str \| None` returns <mixed> when has_distinct_models, else None for positive unresolved_count, else known_model. `backfill_summary(summary: Summary, model: str, resolved: int) -> Summary \| Error` subtracts the affected null-model row count and folds the newly known model if resolved is positive. Reject a resolved count outside zero through unresolved_count. Preserve call count, tokens and times. |
+| tally/core/progress.py | `plan_read(saved: SavedProgress \| None, observed: ObservedFile) -> Start \| Continue \| ChangedFile`. `line_progress(offset: int, byte_length: int, terminated: bool, snapshot_end: int) -> Advance \| StopBeforeLine`. `line_limit(byte_length: int) -> Error \| None` refuses a line over the line limit with LIMIT. |
+| tally/core/identity.py | `session_identity(source: Source, layout: Layout, facts: IdentityFacts) -> SessionIdentity \| Error`. `claude_parent(folder_candidate: str \| None, sidecar_tool_use_id: str \| None, parent_matches: tuple[AgentInvocation, ...]) -> str \| None`. Select only a unique matching invocation after deduplicating matching pairs. `join_model(context: CodexContext \| None) -> str \| None` returns the context model or None. No hint is used. `claim_session(stored_file_key: str \| None, file_key: str) -> Error \| None` refuses with INVALID_IDENTITY a session key that another file already holds. |
+| tally/core/admission.py | `admit_source(source: Source, root: RootFacts) -> Error \| None` refuses with INVALID_SOURCE any source it does not read yet (codex among them), a symlink root and a root that is not a folder. `admit_database(db: DatabaseFacts) -> Create \| Open \| Error` refuses with INVALID_DATABASE a symlink or a path under the root; a path that does not exist is Create; an existing file is Open only when its first 100 bytes start `SQLite format 3\x00`, hold `0x54414C59` at bytes 68 to 71 and 1 at bytes 60 to 63, both big-endian; anything else, an empty file included, is INVALID_DATABASE. `admit_schema(tables) -> Error \| None` takes a tuple of (name, columns), each column (name, type, notnull, pk) from `PRAGMA table_info`, and passes exactly `sessions` and `turns` with the columns below; indexes and foreign keys are not compared. |
+
+`tally/shell/cli.py` handles arguments and hands a UTC clock sample to ingestion as a string. `tally/shell/ingest.py` discovers sources, gathers file facts, reads records and coordinates transactions. `tally/shell/store.py` owns SQL, uniqueness lookup, summary updates and progress writes. Raw JSON may exist briefly in memory during projection. The fold and database receive projected fields only. The shell passes bytes and facts to the core, never a file, cursor, iterator that reads input, or clock callable. Tests invoke this CLI with source and database paths they created in their own temporary folder. See `CODING_STANDARDS_SHARED.md`, rules "Functional core" and "Humble object", and `CODING_STANDARDS.md`, rules "Layout" and "Handed-in objects".
+
+Open one source file at a time in binary mode. Snapshot its size on the open descriptor and consume at most that many bytes, with bounded reads for a single line. A large file needs a line buffer and its decoded object, not a file-sized buffer. Set a proposed 8 MiB maximum line size, including the newline. An oversized complete or incomplete line fails the file transaction. Bound each read by both the remaining snapshot bytes and the line cap plus one byte so the shell can distinguish a cap violation. Persist dedup state as indexed turn rows and use point lookups. Keep only the active file's bounded Codex model map in memory. Do not concatenate the source into a JSON array, prefilter by substring, accumulate raw records, or put raw input into SQLite even temporarily.
+
+## Shell interfaces
+
+The frame defines these entry points before the local tickets extend them. Path and I/O types stay in the shell. `FileResult` is a shell-only named tuple with inserted_turns: int and pending: bool. The store argument is the open Tally SQLite connection. Return Error for a diagnosed refusal. I/O exceptions are handled at the shell command boundary.
+
+| File | Signature and frame behavior |
+|---|---|
+| tally/shell/ingest.py | `discover_files(root: Path, source: Source) -> Iterator[tuple[Path, Layout]]` yields candidate paths and layout values. The frame supports main Claude files only and refuses Codex at command admission until Codex ingestion lands. |
+| tally/shell/ingest.py | `read_claude_parent(source_file: Path, layout: Layout) -> str \| None` returns the matched parent key or None. The frame returns None without a sidecar read. |
+| tally/shell/ingest.py | `ingest_file(store: sqlite3.Connection, source: Source, path: Path, layout: Layout, now: UTC) -> FileResult \| Error` owns the transaction and delegates projected counts and decisions to the core. |
+| tally/shell/ingest.py | `iter_complete_lines(handle: BinaryIO, offset: int, snapshot_end: int) -> Iterator[tuple[bytes, int]]` yields complete bytes and their next offset, with shell-owned error reporting. The frame refuses a final fragment; complete-line support stops before it. |
+| tally/shell/store.py | `backfill_model(connection: sqlite3.Connection, session_key: str, turn_id: str, model: str) -> int` affects only null-model Codex rows in the given session and turn, and returns the affected count. The frame entry point refuses until backfill support lands. |
+
+For an existing session, get the summary's unresolved_count and known-model facts from its turn rows using SQL aggregate queries. In the same transaction, apply backfill_model, feed its count to backfill_summary, and persist stored_model. The sessions table stores the derived model, while the transient Summary tracks unresolved calls.
+
+## Reason words
+
+The word for each refusal. Exit 1 prints one of them.
+
+| Condition | Word |
+|---|---|
+| not UTF-8; not JSON; duplicate key; nonstandard constant; top level not an object; nesting too deep; a number Python refuses to read | `INVALID_LINE` |
+| each deferred record shape; `<synthetic>`; a final fragment | `INVALID_LINE` |
+| on a call: `message.id`, `message.model` or `timestamp` missing or invalid | `INVALID_LINE` |
+| `sessionId` invalid, missing on a call, or unlike the file stem; invalid `agentId` or `isSidechain`; `agentId` or `isSidechain` true on a call in a main file; a second file claiming a stored session key | `INVALID_IDENTITY` |
+| `usage` not an object; input or output count missing; a count negative, not an integer, a boolean or above 9223372036854775807; `output_tokens_details` not an object; reasoning above output; a session sum above that integer | `INVALID_USAGE` |
+| a turn key already stored | `CONFLICT` |
+| a line over 8388608 bytes, newline included, complete or not | `LIMIT` |
+| a registered file that grew or differs | `CHANGED_FILE` |
+| `--source codex`; root missing, not a folder, or a symlink | `INVALID_SOURCE` |
+| database a symlink, under the source root (resolved paths), not a tally database, wrong `user_version` or schema, any `OSError` on the database path, any `sqlite3.Error` | `INVALID_DATABASE` |
+| any other `OSError` on a source folder or file | `IO_ERROR` |
+
+## Frame behaviour
+
+What each core function does in the first, frame stage. A decision a frame path acts on is implemented; one that no frame path calls is a stub. `is_synthetic` is the exception: it is left for a later task. The sections of this document that describe more than this table does are what later tasks build.
+
+| Function | In the frame |
+|---|---|
+| `decode_line`, `json_object`, `reject_constant`, `normalize_timestamp` | complete |
+| `project_record` | the order below |
+| `is_claude_rollup` | complete: `type` is `attachment` or `cost-state`; or `user` with the key `toolUseResult` |
+| `is_claude_lineage` | complete: `type` is `derived-from`; or `system` with `subtype` `compact_boundary`; or `user` with `isCompactSummary` true |
+| `is_synthetic` | stub, returns False; `project_record` refuses the sentinel in its own named branch |
+| `project_agent_invocations` | stub, returns `()` |
+| `accept_call` | `existing` None: `Insert`; otherwise `Conflict("CONFLICT")` |
+| `add_counts`, `new_summary`, `update_summary`, `stored_model` | complete, mixed and unresolved included |
+| `backfill_summary` | stub, returns `Error("INVALID_LINE")` |
+| `plan_read` | `saved` None: `Start`. Same file key, device, inode and both digests, `size == observed_size == next_offset`, same `mtime_ns`: `Continue(next_offset)`. Anything else: `ChangedFile` |
+| `line_progress` | complete: terminated and `offset + byte_length <= snapshot_end`: `Advance`; otherwise `StopBeforeLine` |
+| `session_identity` | `claude_main` only: key `session:<id>` (`%` written `%25`, then `:` written `%3A`), `parent_key` None; `native_id` must equal `file_stem`, `agent_id` None and `is_sidechain` False, else `INVALID_IDENTITY`. Any other layout or source: the same error |
+| `claude_parent`, `join_model` | stubs, return None |
+| `claim_session`, `admit_source`, `admit_database`, `admit_schema`, `line_limit`, `refusal_line` | complete |
+
+`project_record`, first match wins:
+
+1. source not `claude`: `INVALID_SOURCE`;
+2. rollup or lineage record: `INVALID_LINE`;
+3. `type` not `assistant`: identify;
+4. `message` not an object: `INVALID_LINE`;
+5. `message.model` is `<synthetic>`: `INVALID_LINE`, with or without usage;
+6. no `usage` key: identify;
+7. a call, checked in this order: `sessionId`, `agentId`, `isSidechain` (`INVALID_IDENTITY`); `message.id`, `message.model`, `timestamp` (`INVALID_LINE`); `usage` (`INVALID_USAGE`).
+
+Identify: `sessionId` absent or null: `Ignore`; present and invalid: `INVALID_IDENTITY`; valid: `Session(sessionId, None)`. So a Claude file with no calls still gets its session row. A null `agentId` counts as absent; a non-boolean `isSidechain` is invalid; an absent one is False.
+
+Values: a native id or model is a string that encodes as UTF-8 (a lone surrogate does not), is not blank, has no character below U+0020 or from U+007F to U+009F, and is at most 256 UTF-8 bytes. A model of `<mixed>` is refused. An absent cache or reasoning count is 0; an absent `output_tokens_details` is allowed.
+
+## Command
+
+```text
+python3 -m tally.shell.cli ingest --source claude|codex --root <source-directory> --db <tally-database>
+```
+
+Run from the repository or an environment with its package importable. The dotted shell entry keeps the package-root restriction in `CODING_STANDARDS.md`, rule "Layout". Run once per source, against the same new Tally database if desired. All three named arguments are required exactly once. Explicit roots only. For Claude, select .jsonl files immediately under each project directory and agent-*.jsonl below a session’s subagents directory, including workflows. For Codex, select rollout-*.jsonl under YYYY/MM/DD. File ids are checked against native identity where the layout uses a session stem, rather than enforcing UUID spelling on synthetic inputs. Ignore other files. Use deterministic relative-path order, skip symlinks at and below the root, and refuse a symlink root, a database under the source root, a symlink database path, or an existing database with unknown ownership/schema. Read source and sidecar files only. Set a Tally application id (`0x54414C59`) and user_version (1) in the database header on creation. Read both from the file header of an existing database, by a plain read-only file read and not through SQLite, before opening it for writes. Verify the two-table schema before any write. Reject a second path claiming the same session key, or a previously known path claiming a different key. One writer at a time using SQLite transactions. Readers may see the last committed state.
+
+On success print one JSON line with `files`, `inserted_turns` and `pending_files`, all integers for that invocation. `files` counts eligible files successfully considered, including unchanged files. `pending_files` counts files with a withheld final fragment. Exit 0 includes pending fragments, 2 is usage, 1 is the first I/O, database, source-change, limit or data refusal. On exit 1 print `ingest refused: <reason> file=<ordinal>: <fix>` on one line of stderr (ordinal 0 before source iteration), where `<fix>` is one fixed sentence per reason word, held in the core, naming what was not done and what would fix it, with no raw path, record, message, SQL exception or raw value. Use the closed reason words INVALID_SOURCE, INVALID_DATABASE, IO_ERROR, CHANGED_FILE, INVALID_LINE, INVALID_IDENTITY, INVALID_USAGE, CONFLICT and LIMIT. No success JSON on exit 1. Previously committed files remain committed. Roll back the complete transaction for the failed file. A file without established identity and without a complete relevant record writes nothing and is counted as considered. A complete call without established identity is a data refusal.
+
+## Two SQLite tables
+
+All times below are TEXT in normalized UTC `YYYY-MM-DDTHH:MM:SS.sssZ`. Native ids and models are nonblank strings, bounded to 256 UTF-8 bytes with no controls. Exclude unknown fields. Bind SQL values. Token values and aggregate counters are nonnegative signed SQLite integers. Refuse invalid counts, booleans, overflow and contradictions rather than repairing them.
+
+| sessions column | SQLite type and meaning |
+|---|---|
+| source, session_key | TEXT NOT NULL, composite primary key. Source is claude or codex. Session key is native identity below. |
+| parent_session_key | TEXT NULL, same-source parent key when known. May refer to a session not ingested. |
+| model | TEXT NULL. Null for zero calls or unresolved model, single name when all calls share it, `<mixed>` when two known models differ. Mixed takes precedence over unresolved. Reserve the sentinel. |
+| started_at, ended_at | TEXT NULL. Earliest and latest counted call times. Null for zero counted calls. Ended is a last observed time, independent of process liveness. |
+| call_count | INTEGER NOT NULL. Number of turn rows. |
+| input_tokens, cache_read_tokens, cache_write_tokens, output_tokens, reasoning_tokens | INTEGER NOT NULL each. Sum of the same field in turns, with zero for empty sessions. |
+| file_key | TEXT NOT NULL UNIQUE. SHA-256 of the source label plus NUL plus canonical absolute path encoded as filesystem bytes. Stores no path text. |
+| device, inode | INTEGER NOT NULL. The identity of the open source file. |
+| next_offset | INTEGER NOT NULL. Byte offset directly after the last committed newline. |
+| head_sha256, tail_sha256 | TEXT NOT NULL. SHA-256 of first and last min(4096, next_offset) bytes of the committed prefix. |
+| observed_size, observed_mtime_ns | INTEGER NOT NULL. Snapshot size and observed modification time used to detect same-size edits. |
+| context_json | TEXT NOT NULL. Canonical JSON object mapping Codex turn ids to model names. Empty object for Claude. UTF-8 limit 4 MiB, checked before storing. No other context values. |
+| ingested_at | TEXT NOT NULL. UTC shell clock sample supplied per command, written with file progress. No-op reads with unchanged stored facts leave the row untouched. |
+
+| turns column | SQLite type and meaning |
+|---|---|
+| source, session_key, call_key | TEXT NOT NULL, composite primary key. Session pair references sessions with foreign keys enabled. call_key is Claude message.id or Codex response_id. A row means one model call. |
+| source_turn_id | TEXT NULL. Codex turn_id for the model join, null for Claude. |
+| timestamp | TEXT NOT NULL. Timestamp of the first counted Claude record or the Codex delta record. |
+| model | TEXT NULL. Claude message.model; Codex model after joining context. |
+| input_tokens, cache_read_tokens, cache_write_tokens, output_tokens, reasoning_tokens | INTEGER NOT NULL each. Per-call native input and output counters and cache/derived counts, defined below. |
+
+A later schema takes a new `user_version`; this version refuses it; the remedy is a new database built from the source files.
+
+Use a unique lookup by file_key and index Codex pending model by the session pair and source_turn_id. Keep exactly these two persistent tables. For model summary recomputation after backfill, query projected indexed rows one at a time or use SQL aggregates, with the shared core deciding the chosen summary value.
+
+## Counting rules
+
+Two equal keys in separate native sessions remain separate calls. The five-tuple in this document is **(input, cache read, cache write, output, reasoning)**. Claude input is its native input metric alongside separately reported cache counts. Whether the native input excludes cache counters was not measured (NOT CONFIRMED). Codex input includes cache reads. Reasoning is part of output on both sources. Cross-source sums of native input are not a normalized billable token metric. Never add the five columns into a grand token total. Require input/output on a recognized call with usage. Default missing cache/reasoning counters to zero for this subset (unknown contribution). Claude maps message.usage input_tokens, cache_read_input_tokens, cache_creation_input_tokens, output_tokens and output_tokens_details.thinking_tokens. Codex maps payload.usage input_tokens, cached_input_tokens, cache_write_input_tokens, output_tokens and reasoning_output_tokens. When supplied, validate Codex total_tokens equals input plus output, cached input does not exceed input and reasoning does not exceed output. Validate Claude reasoning does not exceed output. A partial assistant record with valid usage and id counts even with null stop_reason. An assistant record without usage is not counted; its `sessionId` still identifies the session.
+
+| Rule | Required behavior | Careless wrong count | Worked example |
+|---|---|---|---|
+| 1 | Claude assistant message.usage counts once per message.id within its session. Later identical counters for the same id skip; conflicting model/counters refuse. Different block timestamps do not conflict. Require the message id when usage exists. | Add every content block. | `claude-blocks` |
+| 2 | Skip Claude message.model equal to `<synthetic>` before inspecting its usage. | Store a phantom zero-token call. | `claude-synthetic` |
+| 3 | Exclude parent Agent toolUseResult usage and totalTokens. Count the child's own assistant calls in the child session. Agent roll-ups are duplicate usage. Behavior outside the versions named below is NOT CONFIRMED. | Count the same child usage twice. | `claude-child` |
+| 4 | Exclude attachment totals, cost snapshots, nested cache buckets, and iterations. None is treated as an additional call. What attachment totalTokens sums is NOT CONFIRMED. Whether cost-state carries it under other keys is NOT CONFIRMED. | Add a background total or cumulative snapshot to an observed call. | `claude-attachment` |
+| 5 | Link a Claude child by its sidecar toolUseId to a unique Agent invocation in the candidate parent file. The directory locates the candidate. Unknown or ambiguous links leave parent null; the child's counts stand. | Count the child beneath the parent just because they share a sessionId, or attach an unmatched child on folder evidence alone. | `claude-child` |
+| 6 | Count Codex payload.usage on token_usage_record once per response_id within the child or main thread. Ignore running sums and token_count events. Multiple responses in one turn are distinct. Ignore duplicate responses only if the same identity facts and counts agree. | Double with token_count, sum cumulative totals, or collapse a turn to one response. | `codex-deltas` |
+| 7 | Join Codex model from turn_context.payload.model on payload.turn_id in the same file/thread. Backfill earlier unresolved calls when the context arrives. Use null until then; conflict on two different context models for one turn. | Leave model null or use an unverified hint, placing all tokens in the wrong model bucket. | `codex-context` |
+| 8 | Claude resume and compact lineage/boundaries do not reset identity, replay calls or contribute counts. A clear or subprocess with a different native id remains a separate file/session. NOT CONFIRMED for every resume mode: only one resume case has been observed, with no repeated call. The repeated call in the synthetic fixture is a defensive case. | Count initial calls again in a new segment. | `claude-resume` |
+| 9 | Consume lines one at a time and advance only past complete newline-terminated lines. Leave the last fragment for the next pass, even if it parses. | Count an uncommitted line. | `partial-line` |
+| 10 | Re-ingest starts at the committed byte offset for an append. Dedup against persisted call keys, including duplicates arriving across invocations. | Start from zero and add old calls; alternatively, count a replayed call in the new suffix. | `grew-file` |
+
+Claude top-level file stem agrees with record sessionId; derive key `session:<id>`. A child file has parent sessionId and agentId. Validate both against the layout when present; key `agent:<parent id>:<agent id>`. Encode components independently so separators in a supplied id cannot create a collision (use percent escaping of % and : by direct string replacement). A sidecar link is structural only: scan the candidate parent file for assistant content with a tool_use block named Agent and matching id; use project_agent_invocations to extract candidate ids and claude_parent to match them. The shell walks and reads the files only. Persist no tool row. Deduplicate appearances of the same invocation by assistant message id and tool id. A link is nullable and can be filled on a later ingestion when evidence appears. Codex session_meta.payload.id is the thread key. Use `thread:<id>`; ensure payload.thread_id on usage agrees. For a child, explicit parent_thread_id gives the optional parent key. The session_id field on child usage may name the parent and does not group calls. Do not infer a Codex parent by layout or model. Missing required identity or conflicting known identity is a file refusal.
+
+The observed file facts for plan_read are path digest, device/inode, snapshot size and mtime, and the head/tail digests at the saved offset. Continue when identity and anchors match and size did not shrink. Refuse replacement, truncation, changed anchors and same-size changed mtime. The old snapshot may include an uncommitted fragment. Reread that fragment from the committed offset after growth. Validate descriptor/path identity and anchors at commit; if the file grew, defer new bytes beyond the snapshot. Refuse a detected rewrite. Bounded anchors do not prove identical middle bytes on every rewrite; the supported writer contract is append-only. Restore by building a new Tally database from a stable source copy. There is no automatic delete/replay. Header identity needed for an offset-zero file is decoded before accepting calls; bounded source rescans for late Claude parent evidence are metadata-only and never recount usage.
+
+**Coverage of the format notes.** Claude versions were 2.1.325 through 2.1.337. Codex versions were 0.169 through 0.172. Confidence in the counting rules is limited to those formats. **Other points not confirmed.** Only one resume case has been observed; behavior of all resume/continue forms and older clients is unknown. The meaning of attachment totalTokens is not confirmed. Whether cost-state carries totals under other keys is not confirmed; it is described as cumulative (NOT CONFIRMED). Whether null-stop Claude calls later appear with a different id, whether cache-creation buckets always add to the reported total, advisor usage and some entrypoints are not confirmed. Codex resume/fork and pre-token_usage_record coverage were not confirmed, nor was the reason for files with no deltas or whether cache-write is ever nonzero. Unknown older formats do not get a fallback counter.
+
+## Worked examples
+
+JSONL blocks show all bytes except that the final line is newline-terminated unless explicitly labelled otherwise. All text, ids and model names are fabricated. A turn row summary below gives key, model, time and tuple. Session rows list call_count and the summed tuple. Unless noted, session times are the first and last turn times shown, parent is null and model is the displayed one. The fixture builder supplies a fixed clock and derives file identity and progress from the fixture on disk.
+
+### baseline-single
+
+`project/base.jsonl`
+
+```jsonl
+{"type":"assistant","sessionId":"base","timestamp":"2040-01-01T00:00:01.000Z","message":{"id":"m1","model":"demo-c","usage":{"input_tokens":4,"cache_read_input_tokens":2,"cache_creation_input_tokens":1,"output_tokens":3,"output_tokens_details":{"thinking_tokens":1}}}}
+```
+
+Claude turn `m1`, demo-c, 2040-01-01T00:00:01.000Z, `(4, 2, 1, 3, 1)`. `session:base` has 1 call and totals `(4, 2, 1, 3, 1)`. Wrong: no turns and zeros if an ingester ignores assistant usage.
+
+### claude-blocks
+
+`project/blocks.jsonl`
+
+```jsonl
+{"type":"assistant","sessionId":"blocks","timestamp":"2040-01-01T00:00:01.000Z","message":{"id":"m2","model":"demo-c","usage":{"input_tokens":4,"cache_read_input_tokens":2,"cache_creation_input_tokens":1,"output_tokens":3,"output_tokens_details":{"thinking_tokens":1}}},"apiBlockIndex":0}
+{"type":"assistant","sessionId":"blocks","timestamp":"2040-01-01T00:00:02.000Z","message":{"id":"m2","model":"demo-c","usage":{"input_tokens":4,"cache_read_input_tokens":2,"cache_creation_input_tokens":1,"output_tokens":3,"output_tokens_details":{"thinking_tokens":1}}},"apiBlockIndex":1}
+{"type":"assistant","sessionId":"blocks","timestamp":"2040-01-01T00:00:03.000Z","message":{"id":"m2","model":"demo-c","usage":{"input_tokens":4,"cache_read_input_tokens":2,"cache_creation_input_tokens":1,"output_tokens":3,"output_tokens_details":{"thinking_tokens":1}}},"apiBlockIndex":2}
+```
+
+Claude turn `m2`, demo-c, 2040-01-01T00:00:01.000Z, `(4, 2, 1, 3, 1)`. `session:blocks` has 1 call and totals `(4, 2, 1, 3, 1)`. Wrong: 3 calls and `(12, 6, 3, 9, 3)`.
+
+### claude-synthetic — wrong call count only
+
+`project/synth.jsonl`
+
+```jsonl
+{"type":"assistant","sessionId":"synth","timestamp":"2040-01-01T00:00:01.000Z","message":{"id":"m0","model":"<synthetic>","usage":{"input_tokens":0,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"output_tokens":0,"output_tokens_details":{"thinking_tokens":0}}}}
+{"type":"assistant","sessionId":"synth","timestamp":"2040-01-01T00:00:02.000Z","message":{"id":"m3","model":"demo-c","usage":{"input_tokens":4,"cache_read_input_tokens":2,"cache_creation_input_tokens":1,"output_tokens":3,"output_tokens_details":{"thinking_tokens":1}}}}
+```
+
+Claude turn `m3`, demo-c, 2040-01-01T00:00:02.000Z, `(4, 2, 1, 3, 1)`. `session:synth` has 1 call and totals `(4, 2, 1, 3, 1)`. Wrong: 2 calls, same token totals.
+
+### claude-child — roll-up totals and parent attribution
+
+`project/parent.jsonl`
+
+```jsonl
+{"type":"assistant","sessionId":"parent","timestamp":"2040-01-01T00:00:01.000Z","message":{"id":"m4","model":"demo-c","usage":{"input_tokens":4,"cache_read_input_tokens":2,"cache_creation_input_tokens":1,"output_tokens":3,"output_tokens_details":{"thinking_tokens":1}},"content":[{"type":"tool_use","name":"Agent","id":"tool-demo","input":{}}]}}
+{"type":"user","sessionId":"parent","timestamp":"2040-01-01T00:00:02.000Z","toolUseResult":{"agentId":"tiny","totalTokens":16,"usage":{"input_tokens":7,"cache_read_input_tokens":3,"cache_creation_input_tokens":2,"output_tokens":4,"output_tokens_details":{"thinking_tokens":1}}}}
+```
+
+`project/parent/subagents/agent-tiny.jsonl`
+
+```jsonl
+{"type":"assistant","sessionId":"parent","timestamp":"2040-01-01T00:00:03.000Z","message":{"id":"m5","model":"demo-c","usage":{"input_tokens":7,"cache_read_input_tokens":3,"cache_creation_input_tokens":2,"output_tokens":4,"output_tokens_details":{"thinking_tokens":1}}},"isSidechain":true,"agentId":"tiny"}
+```
+
+`project/parent/subagents/agent-tiny.meta.json`
+
+```json
+{"toolUseId":"tool-demo"}
+```
+
+`project/parent/subagents/agent-loose.jsonl`
+
+```jsonl
+{"type":"assistant","sessionId":"parent","timestamp":"2040-01-01T00:00:04.000Z","message":{"id":"m6","model":"demo-c","usage":{"input_tokens":2,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"output_tokens":1,"output_tokens_details":{"thinking_tokens":0}}},"isSidechain":true,"agentId":"loose"}
+```
+
+`project/parent/subagents/agent-loose.meta.json`
+
+```json
+{"toolUseId":"tool-other"}
+```
+
+Turns `m4`, `m5`, `m6` have model demo-c and times 2040-01-01T00:00:01.000Z, 2040-01-01T00:00:03.000Z, 2040-01-01T00:00:04.000Z respectively. Their tuples are `(4, 2, 1, 3, 1)`, `(7, 3, 2, 4, 1)` and `(2, 0, 0, 1, 0)`. Each has one call in its own session row, `session:parent`, `agent:parent:tiny` and `agent:parent:loose`, respectively. Only tiny has parent_session_key `session:parent`. The sum across the three is `(13, 5, 3, 8, 2)`. Wrong: `(20, 8, 5, 12, 3)` if the roll-up is added. Folder-only linking instead sets `agent:parent:loose.parent_session_key` to `session:parent` rather than null. That linking error changes no count or token column.
+
+### claude-attachment — wrong output count
+
+`project/attach.jsonl`
+
+```jsonl
+{"type":"assistant","sessionId":"attach","timestamp":"2040-01-01T00:00:01.000Z","message":{"id":"m7","model":"demo-c","usage":{"input_tokens":4,"cache_read_input_tokens":2,"cache_creation_input_tokens":1,"output_tokens":3,"output_tokens_details":{"thinking_tokens":1},"iterations":[{"input_tokens":4,"cache_read_input_tokens":2,"cache_creation_input_tokens":1,"output_tokens":3,"output_tokens_details":{"thinking_tokens":1}}],"cache_creation":{"ephemeral_5m_input_tokens":1,"ephemeral_1h_input_tokens":0}}}}
+{"type":"attachment","sessionId":"attach","timestamp":"2040-01-01T00:00:02.000Z","attachment":{"type":"queued_command","usage":{"durationMs":115,"toolUses":2,"totalTokens":19}}}
+{"type":"cost-state","sessionId":"attach","timestamp":"2040-01-01T00:00:03.000Z","modelUsage":{"demo-c":{"inputTokens":4,"outputTokens":3}}}
+```
+
+Claude turn `m7`, demo-c, 2040-01-01T00:00:01.000Z, `(4, 2, 1, 3, 1)`. `session:attach` has 1 call and totals `(4, 2, 1, 3, 1)`. Wrong: one call with tuple (4, 2, 1, 22, 1) if the 19 attachment tokens are assigned to output. Counting mirrored iterations instead yields (8, 4, 2, 6, 2). NOT CONFIRMED: where the usage key sits is not measured precisely; this fixture places it under attachment.
+
+### claude-resume
+
+`project/resume.jsonl`
+
+```jsonl
+{"type":"assistant","sessionId":"resume","timestamp":"2040-01-01T00:00:01.000Z","message":{"id":"m8","model":"demo-c","usage":{"input_tokens":4,"cache_read_input_tokens":2,"cache_creation_input_tokens":1,"output_tokens":3,"output_tokens_details":{"thinking_tokens":1}}}}
+{"type":"derived-from","sessionId":"resume","timestamp":"2040-01-01T00:00:02.000Z","sessions":[{"id":"resume","via":"resume","type":"claude_code_session"}]}
+{"type":"system","sessionId":"resume","timestamp":"2040-01-01T00:00:03.000Z","subtype":"compact_boundary","logicalParentUuid":"demo-before","compactMetadata":{"trigger":"manual","preTokens":21,"postTokens":8}}
+{"type":"user","sessionId":"resume","timestamp":"2040-01-01T00:00:04.000Z","isCompactSummary":true}
+{"type":"assistant","sessionId":"resume","timestamp":"2040-01-01T00:00:04.000Z","message":{"id":"m8","model":"demo-c","usage":{"input_tokens":4,"cache_read_input_tokens":2,"cache_creation_input_tokens":1,"output_tokens":3,"output_tokens_details":{"thinking_tokens":1}}},"apiBlockIndex":1}
+{"type":"assistant","sessionId":"resume","timestamp":"2040-01-01T00:00:05.000Z","message":{"id":"m9","model":"demo-c","usage":{"input_tokens":3,"cache_read_input_tokens":1,"cache_creation_input_tokens":0,"output_tokens":2,"output_tokens_details":{"thinking_tokens":1}}}}
+```
+
+Turns `m8` and `m9`, demo-c, 2040-01-01T00:00:01.000Z and 2040-01-01T00:00:05.000Z, `(4, 2, 1, 3, 1)` and `(3, 1, 0, 2, 1)`. `session:resume` has 2 calls and totals `(7, 3, 1, 5, 2)`. Wrong: 3 calls and `(11, 5, 2, 8, 3)` if the reader resets seen ids and counts the repeated m8 after the boundary. NOT CONFIRMED in real files: no resume or compaction has been seen to repeat an earlier call.
+
+### partial-line
+
+`project/partial.jsonl` (no LF after the last displayed bytes)
+
+```jsonl
+{"type":"assistant","sessionId":"partial","timestamp":"2040-01-01T00:00:01.000Z","message":{"id":"ma","model":"demo-c","usage":{"input_tokens":4,"cache_read_input_tokens":2,"cache_creation_input_tokens":1,"output_tokens":3,"output_tokens_details":{"thinking_tokens":1}}}}
+{"type":"assistant","sessionId":"partial","timestamp":"2040-01-01T00:00:02.000Z","message":{"id":"mb","model":"demo-c","usage":{"input_tokens":3,"cache_read_input_tokens":1,"cache_creation_input_tokens":0,"output_tokens":2,"output_tokens_details":{"thinking_tokens":1}}}}
+```
+
+Turn `ma`, demo-c, 2040-01-01T00:00:01.000Z, `(4, 2, 1, 3, 1)`. `session:partial` has 1 call and totals `(4, 2, 1, 3, 1)`. next_offset = 272; pending_files = 1. Wrong: count the final valid JSON without LF and get 2 calls and `(7, 3, 1, 5, 2)`.
+
+A second snapshot variant ends after a genuinely truncated object. The entire file is below. Again the final displayed bytes have **no LF**.
+
+```jsonl
+{"type":"assistant","sessionId":"partial","timestamp":"2040-01-01T00:00:01.000Z","message":{"id":"ma","model":"demo-c","usage":{"input_tokens":4,"cache_read_input_tokens":2,"cache_creation_input_tokens":1,"output_tokens":3,"output_tokens_details":{"thinking_tokens":1}}}}
+{"type":"ass
+```
+
+Expected rows, totals and committed offset are the same as above. Wrong: fail the transaction and leave zero calls by parsing the fragment as a complete line.
+
+### grew-file
+
+`snapshot-a/project/grow.jsonl`
+
+```jsonl
+{"type":"assistant","sessionId":"grow","timestamp":"2040-01-01T00:00:01.000Z","message":{"id":"mc","model":"demo-c","usage":{"input_tokens":4,"cache_read_input_tokens":2,"cache_creation_input_tokens":1,"output_tokens":3,"output_tokens_details":{"thinking_tokens":1}}}}
+```
+
+`snapshot-b/project/grow.jsonl`
+
+```jsonl
+{"type":"assistant","sessionId":"grow","timestamp":"2040-01-01T00:00:01.000Z","message":{"id":"mc","model":"demo-c","usage":{"input_tokens":4,"cache_read_input_tokens":2,"cache_creation_input_tokens":1,"output_tokens":3,"output_tokens_details":{"thinking_tokens":1}}}}
+{"type":"assistant","sessionId":"grow","timestamp":"2040-01-01T00:00:02.000Z","message":{"id":"mc","model":"demo-c","usage":{"input_tokens":4,"cache_read_input_tokens":2,"cache_creation_input_tokens":1,"output_tokens":3,"output_tokens_details":{"thinking_tokens":1}}},"apiBlockIndex":1}
+{"type":"assistant","sessionId":"grow","timestamp":"2040-01-01T00:00:03.000Z","message":{"id":"md","model":"demo-c","usage":{"input_tokens":3,"cache_read_input_tokens":1,"cache_creation_input_tokens":0,"output_tokens":2,"output_tokens_details":{"thinking_tokens":1}}}}
+```
+
+These blocks show two snapshots of the same path and inode. Append the suffix from snapshot B. Initial turn `mc`, demo-c, 2040-01-01T00:00:01.000Z, `(4, 2, 1, 3, 1)`; second pass adds only `md`, demo-c, 2040-01-01T00:00:03.000Z, `(3, 1, 0, 2, 1)`. `session:grow` has 2 calls and totals `(7, 3, 1, 5, 2)`. The second pass inserts one turn, a third unchanged pass inserts zero. Move next_offset from 269 to 825. Wrong: 3 calls and `(11, 5, 2, 8, 3)` if the new duplicate counts.
+
+### codex-deltas
+
+`2040/01/01/rollout-demo-delta.jsonl`
+
+```jsonl
+{"type":"session_meta","ordinal":1,"timestamp":"2040-01-01T00:00:01.000Z","payload":{"id":"delta","session_id":"delta"}}
+{"type":"turn_context","ordinal":2,"timestamp":"2040-01-01T00:00:02.000Z","payload":{"turn_id":"t1","model":"demo-x"}}
+{"type":"token_usage_record","ordinal":3,"timestamp":"2040-01-01T00:00:03.000Z","payload":{"thread_id":"delta","session_id":"delta","turn_id":"t1","root_turn_id":"t1","response_id":"r1","usage":{"input_tokens":10,"cached_input_tokens":3,"cache_write_input_tokens":0,"output_tokens":4,"reasoning_output_tokens":2,"total_tokens":14},"turn_token_usage":{"input_tokens":10,"cached_input_tokens":3,"cache_write_input_tokens":0,"output_tokens":4,"reasoning_output_tokens":2,"total_tokens":14},"thread_token_usage":{"input_tokens":10,"cached_input_tokens":3,"cache_write_input_tokens":0,"output_tokens":4,"reasoning_output_tokens":2,"total_tokens":14}}}
+{"type":"event_msg","ordinal":4,"timestamp":"2040-01-01T00:00:04.000Z","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":10,"cached_input_tokens":3,"cache_write_input_tokens":0,"output_tokens":4,"reasoning_output_tokens":2,"total_tokens":14},"total_token_usage":{"input_tokens":10,"cached_input_tokens":3,"cache_write_input_tokens":0,"output_tokens":4,"reasoning_output_tokens":2,"total_tokens":14}}}}
+{"type":"token_usage_record","ordinal":5,"timestamp":"2040-01-01T00:00:05.000Z","payload":{"thread_id":"delta","session_id":"delta","turn_id":"t1","root_turn_id":"t1","response_id":"r2","usage":{"input_tokens":6,"cached_input_tokens":1,"cache_write_input_tokens":1,"output_tokens":3,"reasoning_output_tokens":1,"total_tokens":9},"turn_token_usage":{"input_tokens":16,"cached_input_tokens":4,"cache_write_input_tokens":1,"output_tokens":7,"reasoning_output_tokens":3,"total_tokens":23},"thread_token_usage":{"input_tokens":16,"cached_input_tokens":4,"cache_write_input_tokens":1,"output_tokens":7,"reasoning_output_tokens":3,"total_tokens":23}}}
+{"type":"event_msg","ordinal":6,"timestamp":"2040-01-01T00:00:06.000Z","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":6,"cached_input_tokens":1,"cache_write_input_tokens":1,"output_tokens":3,"reasoning_output_tokens":1,"total_tokens":9},"total_token_usage":{"input_tokens":16,"cached_input_tokens":4,"cache_write_input_tokens":1,"output_tokens":7,"reasoning_output_tokens":3,"total_tokens":23}}}}
+```
+
+Turns `r1` and `r2`, demo-x, 2040-01-01T00:00:03.000Z and 2040-01-01T00:00:05.000Z, `(10, 3, 0, 4, 2)` and `(6, 1, 1, 3, 1)`. `thread:delta` has 2 calls and totals `(16, 4, 1, 7, 3)`. Wrong: 4 calls and `(32, 8, 2, 14, 6)` if both streams count; `(26, 7, 1, 11, 5)` if thread totals replace both deltas before summing.
+
+### codex-context — wrong model attribution only
+
+`2040/01/01/rollout-demo-join.jsonl`
+
+```jsonl
+{"type":"session_meta","ordinal":1,"timestamp":"2040-01-01T00:00:01.000Z","payload":{"id":"join","session_id":"parent-thread","parent_thread_id":"parent-thread"}}
+{"type":"token_usage_record","ordinal":2,"timestamp":"2040-01-01T00:00:02.000Z","payload":{"thread_id":"join","session_id":"parent-thread","turn_id":"t9","root_turn_id":"t9","response_id":"r9","usage":{"input_tokens":10,"cached_input_tokens":3,"cache_write_input_tokens":0,"output_tokens":4,"reasoning_output_tokens":2,"total_tokens":14},"turn_token_usage":{"input_tokens":10,"cached_input_tokens":3,"cache_write_input_tokens":0,"output_tokens":4,"reasoning_output_tokens":2,"total_tokens":14},"thread_token_usage":{"input_tokens":10,"cached_input_tokens":3,"cache_write_input_tokens":0,"output_tokens":4,"reasoning_output_tokens":2,"total_tokens":14}}}
+{"type":"turn_context","ordinal":3,"timestamp":"2040-01-01T00:00:03.000Z","payload":{"turn_id":"t9","model":"demo-joined"}}
+```
+
+Turn `r9`, demo-joined, 2040-01-01T00:00:02.000Z, `(10, 3, 0, 4, 2)`. `thread:join` has 1 call and totals `(10, 3, 0, 4, 2)`. Its parent is `thread:parent-thread`. The usage record also names that parent in session_id; the child still owns the row. Ingesting the first two complete lines first yields model null until the context line is appended (record ordering is not measured). Wrong: `(10, 3, 0, 4, 2)` in the unknown model bucket and zero in demo-joined. Global totals alone miss this error.
+
+### replaced-file
+
+`snapshot-a/project/grow.jsonl` and `snapshot-b/project/grow.jsonl` contain identical bytes. The fixture installs snapshot B at the same path using a different inode while keeping the old inode alive until the substitution is complete.
+
+```jsonl
+{"type":"assistant","sessionId":"grow","timestamp":"2040-01-01T00:00:01.000Z","message":{"id":"mc","model":"demo-c","usage":{"input_tokens":4,"cache_read_input_tokens":2,"cache_creation_input_tokens":1,"output_tokens":3,"output_tokens_details":{"thinking_tokens":1}}}}
+```
+
+Right: snapshot A gives one mc turn and session totals (4, 2, 1, 3, 1). Snapshot B exits 1 CHANGED_FILE and both rows and the saved offset stay intact. Wrong: exit 0 after accepting or replaying the replacement. A blind additive replay yields (8, 4, 2, 6, 2).
+
+### truncated-file
+
+`snapshot-a/project/grow.jsonl` has the single complete line below.
+
+```jsonl
+{"type":"assistant","sessionId":"grow","timestamp":"2040-01-01T00:00:01.000Z","message":{"id":"mc","model":"demo-c","usage":{"input_tokens":4,"cache_read_input_tokens":2,"cache_creation_input_tokens":1,"output_tokens":3,"output_tokens_details":{"thinking_tokens":1}}}}
+```
+
+`snapshot-b/project/grow.jsonl` is the same inode after truncation to zero bytes. The entire second file is empty.
+
+```jsonl
+```
+
+Right: exit 1 CHANGED_FILE on B, with snapshot A's one mc turn, (4, 2, 1, 3, 1), and offset preserved. Wrong: a reset/replay loses the row and falls to (0, 0, 0, 0, 0).
+
+### codex-grew-file — model backfill on append — the first wrong case changes only the model column
+
+`snapshot-a/2040/01/01/rollout-demo-join.jsonl`
+
+```jsonl
+{"type":"session_meta","ordinal":1,"timestamp":"2040-01-01T00:00:01.000Z","payload":{"id":"join","session_id":"parent-thread","parent_thread_id":"parent-thread"}}
+{"type":"token_usage_record","ordinal":2,"timestamp":"2040-01-01T00:00:02.000Z","payload":{"thread_id":"join","session_id":"parent-thread","turn_id":"t9","root_turn_id":"t9","response_id":"r9","usage":{"input_tokens":10,"cached_input_tokens":3,"cache_write_input_tokens":0,"output_tokens":4,"reasoning_output_tokens":2,"total_tokens":14},"turn_token_usage":{"input_tokens":10,"cached_input_tokens":3,"cache_write_input_tokens":0,"output_tokens":4,"reasoning_output_tokens":2,"total_tokens":14},"thread_token_usage":{"input_tokens":10,"cached_input_tokens":3,"cache_write_input_tokens":0,"output_tokens":4,"reasoning_output_tokens":2,"total_tokens":14}}}
+```
+
+Append the suffix on the same inode. The complete second snapshot is `snapshot-b/2040/01/01/rollout-demo-join.jsonl`.
+
+```jsonl
+{"type":"session_meta","ordinal":1,"timestamp":"2040-01-01T00:00:01.000Z","payload":{"id":"join","session_id":"parent-thread","parent_thread_id":"parent-thread"}}
+{"type":"token_usage_record","ordinal":2,"timestamp":"2040-01-01T00:00:02.000Z","payload":{"thread_id":"join","session_id":"parent-thread","turn_id":"t9","root_turn_id":"t9","response_id":"r9","usage":{"input_tokens":10,"cached_input_tokens":3,"cache_write_input_tokens":0,"output_tokens":4,"reasoning_output_tokens":2,"total_tokens":14},"turn_token_usage":{"input_tokens":10,"cached_input_tokens":3,"cache_write_input_tokens":0,"output_tokens":4,"reasoning_output_tokens":2,"total_tokens":14},"thread_token_usage":{"input_tokens":10,"cached_input_tokens":3,"cache_write_input_tokens":0,"output_tokens":4,"reasoning_output_tokens":2,"total_tokens":14}}}
+{"type":"turn_context","ordinal":3,"timestamp":"2040-01-01T00:00:03.000Z","payload":{"turn_id":"t9","model":"demo-joined"}}
+```
+
+Right: A writes one r9 call and the thread session with (10, 3, 0, 4, 2), model null. B inserts zero calls and backfills both model columns to demo-joined, preserving count and time. Wrong: (10, 3, 0, 4, 2) remains in the unknown-model bucket, or recounting doubles the numbers.
+
+## Out of scope
+
+Message text, content snippets, attachments as stored data, tool-call or tool-result rows, cwd/project/branch, lane/role, quota and cost estimates, dashboards, key management, live source mutation, existing database migration, retroactive old-log format support, model/harness setup, scheduling, using Shuttle as a builder harness, and any publishing or production rollout.
+
+## Repository and review
+
+Tests and the shell identify result variants with `isinstance`. Named tuples with equal fields compare equal, so equality is only for fields after the variant is identified.
+
+The README describes local `pi` building and stronger-agent frame and review. Follow the change boundaries in `AGENTS.md`, section "Everyone". Put visible tests in `tests/by_value/`; process tests build env with `tally.core.environment.git_environment(os.environ, os.devnull)` (`CODING_STANDARDS.md`, rule "The caller's environment"). The check command and its limits are in `checks/all.sh`. A separate reviewer repeats the check against the patch on the Linux build host using synthetic fixtures, including red-first evidence on the base. This gives equivalent evidence for the read/SQLite behavior without exposing live transcripts. Held-back cases remain outside the checkout and outside the builder's readable roots.

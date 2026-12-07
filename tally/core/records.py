@@ -1,0 +1,344 @@
+"""Value types, line decoding and record projection: values in, values or reason words out.
+
+Every value type of the core is defined here. See docs/spec.md, "Functional core first",
+"Reason words" and "Frame behaviour".
+"""
+
+import json
+from typing import NamedTuple
+
+Source = str
+Reason = str
+UTC = str
+Json = None | bool | int | float | str | list["Json"] | dict[str, "Json"]
+JsonObject = dict[str, Json]
+Counts = tuple[int, int, int, int, int]  # input, cache read, cache write, output, reasoning
+
+MAX_COUNT = 9223372036854775807
+MAX_TEXT_BYTES = 256
+MIXED_MODEL = "<mixed>"
+SYNTHETIC_MODEL = "<synthetic>"
+
+# One fixed sentence per reason word: what was not done, and what would fix it.
+REFUSAL_FIXES = {
+    "INVALID_SOURCE": "nothing was ingested; use --source claude and a root that is a real folder, not a link.",
+    "INVALID_DATABASE": "nothing more was stored; name a new database path, or a tally database, outside the source root.",
+    "IO_ERROR": "nothing more was stored; make the source folders and files readable and run again.",
+    "CHANGED_FILE": "the changed file was not stored; build a new database from the source files.",
+    "INVALID_LINE": "the file was not stored; leave out the file holding a line this version cannot count.",
+    "INVALID_IDENTITY": "the file was not stored; keep one file per session, with session ids that match its name.",
+    "INVALID_USAGE": "the file was not stored; leave out the file whose token counts are not valid.",
+    "CONFLICT": "the file was not stored; leave out the file that repeats a message id.",
+    "LIMIT": "the file was not stored; leave out the file with a line over 8388608 bytes.",
+}
+
+
+class Error(NamedTuple):
+    code: Reason
+
+
+class Ignore(NamedTuple):
+    pass
+
+
+class Insert(NamedTuple):
+    pass
+
+
+class Skip(NamedTuple):
+    pass
+
+
+class Start(NamedTuple):
+    pass
+
+
+class ChangedFile(NamedTuple):
+    pass
+
+
+class StopBeforeLine(NamedTuple):
+    pass
+
+
+class Create(NamedTuple):
+    pass
+
+
+class Open(NamedTuple):
+    pass
+
+
+class Conflict(NamedTuple):
+    code: Reason
+
+
+class Continue(NamedTuple):
+    offset: int
+
+
+class Advance(NamedTuple):
+    offset: int
+
+
+class Session(NamedTuple):
+    native_id: str
+    parent_thread_id: str | None
+
+
+class Call(NamedTuple):
+    key: str
+    source_turn_id: str | None
+    timestamp: UTC
+    model: str | None
+    counts: Counts
+    session_native_id: str
+    thread_id: str | None
+
+
+class ClaudeCall(NamedTuple):
+    call: Call
+    agent_id: str | None
+    is_sidechain: bool
+
+
+class CodexCall(NamedTuple):
+    call: Call
+
+
+class CodexContext(NamedTuple):
+    source_turn_id: str
+    model: str
+
+
+class AgentInvocation(NamedTuple):
+    tool_use_id: str
+    message_id: str
+
+
+class Layout(NamedTuple):
+    kind: str
+    file_stem: str
+    parent_folder_id: str | None
+    agent_stem_id: str | None
+
+
+class IdentityFacts(NamedTuple):
+    native_id: str
+    parent_thread_id: str | None
+    agent_id: str | None
+    is_sidechain: bool
+    thread_id: str | None
+
+
+class SessionIdentity(NamedTuple):
+    key: str
+    parent_key: str | None
+
+
+class Summary(NamedTuple):
+    call_count: int
+    counts: Counts
+    started_at: UTC | None
+    ended_at: UTC | None
+    known_model: str | None
+    has_distinct_models: bool
+    unresolved_count: int
+
+
+class SavedProgress(NamedTuple):
+    file_key: str
+    device: int
+    inode: int
+    next_offset: int
+    head_sha256: str
+    tail_sha256: str
+    observed_size: int
+    observed_mtime_ns: int
+
+
+class ObservedFile(NamedTuple):
+    file_key: str
+    device: int
+    inode: int
+    size: int
+    mtime_ns: int
+    head_sha256: str
+    tail_sha256: str
+
+
+class RootFacts(NamedTuple):
+    is_symlink: bool
+    is_dir: bool
+
+
+class DatabaseFacts(NamedTuple):
+    exists: bool
+    is_symlink: bool
+    under_root: bool
+    header: bytes
+
+
+def refusal_line(code: Reason, ordinal: int) -> str:
+    """The one line a refused command prints. It holds no path, record or raw value."""
+    return f"ingest refused: {code} file={ordinal}: {REFUSAL_FIXES[code]}"
+
+
+def json_object(pairs: list[tuple[str, Json]]) -> JsonObject:
+    """The object a list of pairs makes; ValueError when a key repeats."""
+    made = {}
+    for key, value in pairs:
+        if key in made:
+            raise ValueError("duplicate key")
+        made[key] = value
+    return made
+
+
+def reject_constant(text: str) -> None:
+    """ValueError for NaN, Infinity and -Infinity, which JSON does not have."""
+    raise ValueError("nonstandard constant")
+
+
+def decode_line(data: bytes) -> JsonObject | Error:
+    try:
+        value = json.loads(data.decode("utf-8"), object_pairs_hook=json_object, parse_constant=reject_constant)
+    except (UnicodeDecodeError, json.JSONDecodeError, ValueError, RecursionError):
+        return Error("INVALID_LINE")
+    if not isinstance(value, dict):
+        return Error("INVALID_LINE")
+    return value
+
+
+def normalize_timestamp(value: Json) -> UTC | Error:
+    """The value when it is a real time written `YYYY-MM-DDTHH:MM:SS.sssZ`."""
+    shape = "dddd-dd-ddTdd:dd:dd.dddZ"
+    if not isinstance(value, str) or len(value) != len(shape):
+        return Error("INVALID_LINE")
+    for index, expected in enumerate(shape):
+        if expected == "d":
+            if value[index] not in "0123456789":
+                return Error("INVALID_LINE")
+        elif value[index] != expected:
+            return Error("INVALID_LINE")
+    year, month, day = int(value[0:4]), int(value[5:7]), int(value[8:10])
+    hour, minute, second = int(value[11:13]), int(value[14:16]), int(value[17:19])
+    if not 1 <= month <= 12 or hour > 23 or minute > 59 or second > 59:
+        return Error("INVALID_LINE")
+    leap = year % 4 == 0 and (year % 100 != 0 or year % 400 == 0)
+    days = (31, 29 if leap else 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31)
+    if not 1 <= day <= days[month - 1]:
+        return Error("INVALID_LINE")
+    return value
+
+
+def is_synthetic(model: Json) -> bool:
+    """Not yet implemented: no frame path calls it. `project_record` refuses the sentinel itself."""
+    return False
+
+
+def is_claude_rollup(record: JsonObject) -> bool:
+    kind = record.get("type")
+    if kind in ("attachment", "cost-state"):
+        return True
+    return kind == "user" and "toolUseResult" in record
+
+
+def is_claude_lineage(record: JsonObject) -> bool:
+    kind = record.get("type")
+    if kind == "derived-from":
+        return True
+    if kind == "system":
+        return record.get("subtype") == "compact_boundary"
+    return kind == "user" and record.get("isCompactSummary") is True
+
+
+def _valid_text(value: Json) -> bool:
+    """Whether the value may be a native id or a model name."""
+    if not isinstance(value, str) or not value.strip():
+        return False
+    if any(char < " " or "\x7f" <= char <= "\x9f" for char in value):
+        return False
+    try:
+        encoded = value.encode("utf-8")
+    except ValueError:  # a lone surrogate does not encode
+        return False
+    return len(encoded) <= MAX_TEXT_BYTES
+
+
+def _valid_count(value: Json) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= MAX_COUNT
+
+
+def _claude_counts(usage: Json) -> Counts | Error:
+    if not isinstance(usage, dict) or "input_tokens" not in usage or "output_tokens" not in usage:
+        return Error("INVALID_USAGE")
+    details = usage.get("output_tokens_details", {})
+    if not isinstance(details, dict):
+        return Error("INVALID_USAGE")
+    counts = (
+        usage["input_tokens"],
+        usage.get("cache_read_input_tokens", 0),
+        usage.get("cache_creation_input_tokens", 0),
+        usage["output_tokens"],
+        details.get("thinking_tokens", 0),
+    )
+    if not all(_valid_count(count) for count in counts) or counts[4] > counts[3]:
+        return Error("INVALID_USAGE")
+    return counts
+
+
+def _identify(record: JsonObject) -> Ignore | Session | Error:
+    """What a record that is not a call says about the file's session."""
+    session_id = record.get("sessionId")
+    if session_id is None:
+        return Ignore()
+    if not _valid_text(session_id):
+        return Error("INVALID_IDENTITY")
+    return Session(session_id, None)
+
+
+def _claude_call(record: JsonObject, message: JsonObject) -> ClaudeCall | Error:
+    session_id = record.get("sessionId")
+    agent_id = record.get("agentId")
+    is_sidechain = record.get("isSidechain", False)
+    if not _valid_text(session_id) or not isinstance(is_sidechain, bool):
+        return Error("INVALID_IDENTITY")
+    if agent_id is not None and not _valid_text(agent_id):
+        return Error("INVALID_IDENTITY")
+    key = message.get("id")
+    model = message.get("model")
+    timestamp = normalize_timestamp(record.get("timestamp"))
+    if not _valid_text(key) or not _valid_text(model) or model == MIXED_MODEL or isinstance(timestamp, Error):
+        return Error("INVALID_LINE")
+    counts = _claude_counts(message["usage"])
+    if isinstance(counts, Error):
+        return counts
+    call = Call(key, None, timestamp, model, counts, session_id, None)
+    return ClaudeCall(call, agent_id, is_sidechain)
+
+
+def project_record(
+    source: Source, record: JsonObject
+) -> Ignore | Session | ClaudeCall | CodexContext | CodexCall | Error:
+    """What one decoded record says. The first matching rule wins (docs/spec.md, "Frame behaviour")."""
+    if source != "claude":
+        return Error("INVALID_SOURCE")
+    if is_claude_rollup(record):
+        return Error("INVALID_LINE")  # roll-up records are not handled yet
+    if is_claude_lineage(record):
+        return Error("INVALID_LINE")  # lineage records are not handled yet
+    if record.get("type") != "assistant":
+        return _identify(record)
+    message = record.get("message")
+    if not isinstance(message, dict):
+        return Error("INVALID_LINE")
+    if message.get("model") == SYNTHETIC_MODEL:
+        return Error("INVALID_LINE")  # skipping synthetic records is not handled yet
+    if "usage" not in message:
+        return _identify(record)
+    return _claude_call(record, message)
+
+
+def project_agent_invocations(record: JsonObject) -> tuple[AgentInvocation, ...] | Error:
+    """Not yet implemented: no frame path calls it."""
+    return ()
