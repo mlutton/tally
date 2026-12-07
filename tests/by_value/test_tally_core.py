@@ -268,6 +268,20 @@ class Projection(Core):
             with self.subTest(name):
                 self.refused(records.project_record("claude", source_record), "INVALID_IDENTITY")
 
+    def test_invalid_agent_facts_are_refused_on_a_record_that_is_not_a_call(self):
+        records = self.load("records")
+        plain = {"type": "user", "sessionId": "base", "agentId": None, "isSidechain": False}
+        self.assertIsInstance(records.project_record("claude", plain), records.Session)
+        for name, source_record in (
+            ("agentId blank", {"type": "user", "sessionId": "base", "agentId": ""}),
+            ("agentId not a string", {"type": "user", "sessionId": "base", "agentId": 5}),
+            ("isSidechain not a boolean", {"type": "user", "sessionId": "base", "isSidechain": "yes"}),
+            ("isSidechain null", {"type": "user", "sessionId": "base", "isSidechain": None}),
+            ("an assistant record without usage", record(message__usage=..., isSidechain=1)),
+        ):
+            with self.subTest(name):
+                self.refused(records.project_record("claude", source_record), "INVALID_IDENTITY")
+
     def test_an_unknown_source_is_refused(self):
         records = self.load("records")
         self.refused(records.project_record("other", record()), "INVALID_SOURCE")

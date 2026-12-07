@@ -7,6 +7,9 @@ SQLITE_MAGIC = b"SQLite format 3\x00"
 APPLICATION_ID = 0x54414C59  # bytes 68 to 71 of the header, big-endian
 USER_VERSION = 1  # bytes 60 to 63 of the header, big-endian
 
+Column = tuple[str, str, int, int]
+Tables = tuple[tuple[str, tuple[Column, ...]], ...]
+
 # (name, declared type, not null, position in the primary key), as PRAGMA table_info reports them.
 SESSIONS_COLUMNS = (
     ("source", "TEXT", 1, 1),
@@ -71,7 +74,7 @@ def admit_database(db: DatabaseFacts) -> Create | Open | Error:
     return Open()
 
 
-def admit_schema(tables: tuple) -> Error | None:
+def admit_schema(tables: Tables) -> Error | None:
     """Exactly the two tables with their columns. Indexes and foreign keys are not compared."""
     found = sorted((name, tuple(tuple(column) for column in columns)) for name, columns in tables)
     if found != [("sessions", SESSIONS_COLUMNS), ("turns", TURNS_COLUMNS)]:

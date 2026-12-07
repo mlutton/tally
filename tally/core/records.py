@@ -287,23 +287,27 @@ def _claude_counts(usage: Json) -> Counts | Error:
     return counts
 
 
+def _valid_agent_facts(record: JsonObject) -> bool:
+    """A null or absent agentId is none; isSidechain, when present, is a boolean."""
+    agent_id = record.get("agentId")
+    if agent_id is not None and not _valid_text(agent_id):
+        return False
+    return isinstance(record.get("isSidechain", False), bool)
+
+
 def _identify(record: JsonObject) -> Ignore | Session | Error:
     """What a record that is not a call says about the file's session."""
     session_id = record.get("sessionId")
     if session_id is None:
         return Ignore()
-    if not _valid_text(session_id):
+    if not _valid_text(session_id) or not _valid_agent_facts(record):
         return Error("INVALID_IDENTITY")
     return Session(session_id, None)
 
 
 def _claude_call(record: JsonObject, message: JsonObject) -> ClaudeCall | Error:
     session_id = record.get("sessionId")
-    agent_id = record.get("agentId")
-    is_sidechain = record.get("isSidechain", False)
-    if not _valid_text(session_id) or not isinstance(is_sidechain, bool):
-        return Error("INVALID_IDENTITY")
-    if agent_id is not None and not _valid_text(agent_id):
+    if not _valid_text(session_id) or not _valid_agent_facts(record):
         return Error("INVALID_IDENTITY")
     key = message.get("id")
     model = message.get("model")
@@ -314,7 +318,7 @@ def _claude_call(record: JsonObject, message: JsonObject) -> ClaudeCall | Error:
     if isinstance(counts, Error):
         return counts
     call = Call(key, None, timestamp, model, counts, session_id, None)
-    return ClaudeCall(call, agent_id, is_sidechain)
+    return ClaudeCall(call, record.get("agentId"), record.get("isSidechain", False))
 
 
 def project_record(
