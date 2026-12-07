@@ -271,6 +271,7 @@ class Projection(Core):
     def test_an_unknown_source_is_refused(self):
         records = self.load("records")
         self.refused(records.project_record("other", record()), "INVALID_SOURCE")
+        self.refused(records.project_record("other", {"type": "attachment"}), "INVALID_SOURCE")
 
     def test_the_rollup_and_lineage_shapes_are_recognised(self):
         records = self.load("records")
@@ -292,11 +293,13 @@ class Projection(Core):
                 self.assertIs(records.is_claude_lineage(source_record), lineage)
 
 
-class Acceptance(Core):
+class Calls(Core):
     def a_call(self, counts=(4, 2, 1, 3, 1), model="demo-c", at="2040-01-01T00:00:01.000Z"):
         records = self.load("records")
         return records.Call("m1", None, at, model, counts, "base", None)
 
+
+class Acceptance(Calls):
     def test_a_new_key_is_inserted(self):
         records, counts = self.load("records"), self.load("counts")
         self.assertIsInstance(counts.accept_call(self.a_call(), None), records.Insert)
@@ -308,7 +311,7 @@ class Acceptance(Core):
         self.assertEqual(result.code, "CONFLICT")
 
 
-class SummaryFold(Acceptance):
+class SummaryFold(Calls):
     def fold(self, *calls):
         counts = self.load("counts")
         summary = counts.new_summary()

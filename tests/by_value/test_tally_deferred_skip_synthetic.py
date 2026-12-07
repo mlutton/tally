@@ -13,6 +13,7 @@ class SyntheticRefused(unittest.TestCase):
         for name, message in (
             ("with usage", {"id": "m0", "model": "<synthetic>", "usage": usage}),
             ("without usage", {"id": "m0", "model": "<synthetic>"}),
+            ("with usage that is not valid", {"id": "m0", "model": "<synthetic>", "usage": 1}),
         ):
             with self.subTest(name):
                 source_record = {"type": "assistant", "sessionId": "synth", "timestamp": "2040-01-01T00:00:01.000Z", "message": message}

@@ -12,7 +12,7 @@ The standard-library core receives plain values and returns facts, decisions or 
 | Exception built-ins, in builtins_allowed | UnicodeDecodeError, ValueError, RecursionError. json.JSONDecodeError is permitted through allowed_names. |
 | dunder_exceptions, private_exceptions | No additions. |
 
-**Types.** Capitalized records below are `typing.NamedTuple` classes with fields in the stated order. All value types are defined in `tally/core/records.py` and imported from their defining module by the other core modules. Zero-field variants are empty named tuples. Use ordinary type aliases, no handwritten dunders. `Source` is str (claude or codex), `Json` is recursively null, bool, int, float, str, list[Json] or dict[str, Json], `JsonObject` is dict[str, Json], and `Counts` is tuple[int, int, int, int, int] in table-column order. UTC is str in the canonical format specified below. Reason is str from the command's closed list. All of these aliases are in records.py.
+**Types.** Capitalized records below are `typing.NamedTuple` classes with fields in the stated order. All value types are defined in `tally/core/records.py` and imported from their defining module by the other core modules. Zero-field variants are empty named tuples. Use ordinary type aliases, no handwritten dunders. `Source` is str (claude or codex), `Json` is recursively null, bool, int, float, str, list[Json] or dict[str, Json], `JsonObject` is dict[str, Json], and `Counts` is tuple[int, int, int, int, int] in table-column order. UTC is str in the canonical format specified below. Reason is str from the command's closed list.
 
 | Value | Field list |
 |---|---|
@@ -84,7 +84,7 @@ The word for each refusal. Exit 1 prints one of them.
 
 ## Frame behaviour
 
-What each core function does in the first, frame stage. A decision a frame path acts on is implemented; one that no frame path calls is a stub. `is_synthetic` is the exception: it is left for a later task. The sections of this document that describe more than this table does are what later tasks build.
+What each core function does in the first, frame stage. A decision a frame path acts on is implemented; one that no frame path calls is a stub. `is_synthetic` is the exception: it is left for a later task.
 
 | Function | In the frame |
 |---|---|
@@ -101,7 +101,6 @@ What each core function does in the first, frame stage. A decision a frame path 
 | `line_progress` | complete: terminated and `offset + byte_length <= snapshot_end`: `Advance`; otherwise `StopBeforeLine` |
 | `session_identity` | `claude_main` only: key `session:<id>` (`%` written `%25`, then `:` written `%3A`), `parent_key` None; `native_id` must equal `file_stem`, `agent_id` None and `is_sidechain` False, else `INVALID_IDENTITY`. Any other layout or source: the same error |
 | `claude_parent`, `join_model` | stubs, return None |
-| `claim_session`, `admit_source`, `admit_database`, `admit_schema`, `line_limit`, `refusal_line` | complete |
 
 `project_record`, first match wins:
 
@@ -167,7 +166,7 @@ Two equal keys in separate native sessions remain separate calls. The five-tuple
 |---|---|---|---|
 | 1 | Claude assistant message.usage counts once per message.id within its session. Later identical counters for the same id skip; conflicting model/counters refuse. Different block timestamps do not conflict. Require the message id when usage exists. | Add every content block. | `claude-blocks` |
 | 2 | Skip Claude message.model equal to `<synthetic>` before inspecting its usage. | Store a phantom zero-token call. | `claude-synthetic` |
-| 3 | Exclude parent Agent toolUseResult usage and totalTokens. Count the child's own assistant calls in the child session. Agent roll-ups are duplicate usage. Behavior outside the versions named below is NOT CONFIRMED. | Count the same child usage twice. | `claude-child` |
+| 3 | Exclude parent Agent toolUseResult usage and totalTokens. Count the child's own assistant calls in the child session. Agent roll-ups are taken to be duplicate usage (NOT CONFIRMED). Behavior outside the versions named below is NOT CONFIRMED. | Count the same child usage twice. | `claude-child` |
 | 4 | Exclude attachment totals, cost snapshots, nested cache buckets, and iterations. None is treated as an additional call. What attachment totalTokens sums is NOT CONFIRMED. Whether cost-state carries it under other keys is NOT CONFIRMED. | Add a background total or cumulative snapshot to an observed call. | `claude-attachment` |
 | 5 | Link a Claude child by its sidecar toolUseId to a unique Agent invocation in the candidate parent file. The directory locates the candidate. Unknown or ambiguous links leave parent null; the child's counts stand. | Count the child beneath the parent just because they share a sessionId, or attach an unmatched child on folder evidence alone. | `claude-child` |
 | 6 | Count Codex payload.usage on token_usage_record once per response_id within the child or main thread. Ignore running sums and token_count events. Multiple responses in one turn are distinct. Ignore duplicate responses only if the same identity facts and counts agree. | Double with token_count, sum cumulative totals, or collapse a turn to one response. | `codex-deltas` |
