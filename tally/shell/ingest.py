@@ -1,13 +1,54 @@
-"""Reading source files: the line reader.
+"""Reading sources: discovery, file facts, the line reader and one transaction per file.
 
-A refusal found while reading is raised as `Refused`, which carries the core's reason word.
+Facts are gathered here and every decision on them is the core's. A refusal found while reading is raised
+as `Refused`, which carries the core's reason word; `ingest_file` returns it as an `Error`. An `OSError`
+or `sqlite3.Error` is left to the command. See docs/spec.md, "Shell interfaces".
 """
 
+import hashlib
+import os
+import sqlite3
+import stat
 from collections.abc import Iterator
-from typing import BinaryIO
+from pathlib import Path
+from typing import BinaryIO, NamedTuple
 
-from tally.core.progress import MAX_LINE_BYTES, line_limit, line_progress
-from tally.core.records import Reason, StopBeforeLine
+from tally.core.admission import HEADER_BYTES
+from tally.core.counts import accept_call, new_summary, stored_model, update_summary
+from tally.core.identity import claim_session, session_identity
+from tally.core.progress import MAX_LINE_BYTES, line_limit, line_progress, plan_read
+from tally.core.records import (
+    UTC,
+    Call,
+    ChangedFile,
+    ClaudeCall,
+    Conflict,
+    Continue,
+    DatabaseFacts,
+    Error,
+    IdentityFacts,
+    Ignore,
+    Insert,
+    Layout,
+    ObservedFile,
+    Reason,
+    RootFacts,
+    SavedProgress,
+    Session,
+    Source,
+    StopBeforeLine,
+    Summary,
+    decode_line,
+    project_record,
+)
+from tally.shell import store as database
+
+ANCHOR_BYTES = 4096
+
+
+class FileResult(NamedTuple):
+    inserted_turns: int
+    pending: bool
 
 
 class Refused(Exception):
@@ -16,6 +57,72 @@ class Refused(Exception):
     def __init__(self, code: Reason):
         super().__init__(code)
         self.code = code
+
+
+def _value(result):
+    """The result, unless the core returned an error or a conflict."""
+    if isinstance(result, (Error, Conflict)):
+        raise Refused(result.code)
+    return result
+
+
+def _open_for_reading(path: Path) -> BinaryIO:
+    """Never follows a link at the last step, and never blocks on a pipe."""
+    return os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb")
+
+
+def root_facts(root: str) -> RootFacts:
+    """What is at the root path itself. A path that names nothing is not a folder."""
+    if not root:
+        return RootFacts(False, False)
+    try:
+        mode = os.lstat(Path(root)).st_mode  # Path drops a trailing slash, which would follow a link
+    except (FileNotFoundError, NotADirectoryError):
+        return RootFacts(False, False)
+    return RootFacts(stat.S_ISLNK(mode), stat.S_ISDIR(mode))
+
+
+def database_facts(db: str, root: str) -> DatabaseFacts:
+    """What is at the database path. The header is read as bytes, from a regular file only."""
+    if not db:
+        raise FileNotFoundError("no database path")
+    path = Path(db)
+    under_root = Path(os.path.realpath(path)).is_relative_to(os.path.realpath(root))
+    try:
+        mode = os.lstat(path).st_mode
+    except FileNotFoundError:
+        return DatabaseFacts(False, False, under_root, b"")
+    header = b""
+    if stat.S_ISREG(mode):
+        with _open_for_reading(path) as handle:
+            header = handle.read(HEADER_BYTES)
+    return DatabaseFacts(True, stat.S_ISLNK(mode), under_root, header)
+
+
+def discover_files(root: Path, source: Source) -> Iterator[tuple[Path, Layout]]:
+    """The main Claude files, `<root>/<project>/*.jsonl`, in the byte order of their relative paths.
+
+    Links and anything that is not a regular file are skipped. Every folder is listed before the first
+    result, so a folder that cannot be listed stops the command before any file is read. The command
+    admits no other source.
+    """
+    found = []
+    with os.scandir(root) as projects:
+        for project in projects:
+            if not project.is_dir(follow_symlinks=False):
+                continue
+            with os.scandir(project.path) as entries:
+                for entry in entries:
+                    if entry.name.endswith(".jsonl") and entry.is_file(follow_symlinks=False):
+                        found.append(Path(entry.path))
+    found.sort(key=lambda path: os.fsencode(path.relative_to(root)))
+    for path in found:
+        yield path, Layout("claude_main", path.name.removesuffix(".jsonl"), None, None)
+
+
+def read_claude_parent(source_file: Path, layout: Layout) -> str | None:
+    """Not yet implemented: reads nothing."""
+    return None
 
 
 def iter_complete_lines(handle: BinaryIO, offset: int, snapshot_end: int) -> Iterator[tuple[bytes, int]]:
@@ -35,3 +142,123 @@ def iter_complete_lines(handle: BinaryIO, offset: int, snapshot_end: int) -> Ite
             raise Refused("INVALID_LINE")  # waiting for the rest of a line is not handled yet
         yield line, step.offset
         position = step.offset
+
+
+def _anchors(handle: BinaryIO, extent: int) -> tuple[str, str]:
+    """Digests of the first and last bytes of the file's first `extent` bytes."""
+    size = min(ANCHOR_BYTES, extent)
+    handle.seek(0)
+    head = hashlib.sha256(handle.read(size)).hexdigest()
+    handle.seek(extent - size)
+    return head, hashlib.sha256(handle.read(size)).hexdigest()
+
+
+def _file_key(source: Source, path: Path) -> str:
+    return hashlib.sha256(source.encode() + b"\0" + os.fsencode(os.path.realpath(path))).hexdigest()
+
+
+class _Session(NamedTuple):
+    key: str
+    parent_key: str | None
+    summary: Summary
+
+
+def _load_summary(store: sqlite3.Connection, source: Source, session_key: str) -> Summary:
+    """The summary of the calls already stored, folded one row at a time."""
+    summary = new_summary()
+    for call in database.session_calls(store, source, session_key):
+        summary = _value(update_summary(summary, call))
+    return summary
+
+
+def _facts(projected: Session | ClaudeCall) -> IdentityFacts:
+    if isinstance(projected, Session):
+        return IdentityFacts(projected.native_id, projected.parent_thread_id, None, False, None)
+    call: Call = projected.call
+    return IdentityFacts(call.session_native_id, None, projected.agent_id, projected.is_sidechain, call.thread_id)
+
+
+def _read_file(
+    store: sqlite3.Connection, source: Source, path: Path, layout: Layout, handle: BinaryIO, now: UTC
+) -> FileResult:
+    """One file's reads and writes, inside the caller's transaction."""
+    facts = os.fstat(handle.fileno())
+    if not stat.S_ISREG(facts.st_mode):
+        raise OSError("not a regular file")
+    file_key = _file_key(source, path)
+    saved = database.saved_progress(store, source, file_key)
+    saved_key, progress = (None, None) if saved is None else saved
+    observed = ObservedFile(
+        file_key,
+        facts.st_dev,
+        facts.st_ino,
+        facts.st_size,
+        facts.st_mtime_ns,
+        *_anchors(handle, 0 if progress is None else progress.next_offset),
+    )
+    plan = plan_read(progress, observed)
+    if isinstance(plan, ChangedFile):
+        raise Refused("CHANGED_FILE")
+    offset = plan.offset if isinstance(plan, Continue) else 0
+    if isinstance(plan, Continue) and offset == observed.size:
+        return FileResult(0, False)  # nothing left to read: nothing is written
+
+    session = None
+    if saved_key is not None:
+        session = _Session(saved_key, None, _load_summary(store, source, saved_key))
+    inserted = 0
+    next_offset = offset
+    handle.seek(offset)
+    for line, next_offset in iter_complete_lines(handle, offset, observed.size):
+        projected = _value(project_record(source, _value(decode_line(line))))
+        if isinstance(projected, Ignore):
+            continue
+        if not isinstance(projected, (Session, ClaudeCall)):
+            raise Refused("INVALID_LINE")  # no other kind of record is handled yet
+        identity = _value(session_identity(source, layout, _facts(projected)))
+        if session is None:
+            _value(claim_session(database.session_file_key(store, source, identity.key), file_key))
+            session = _Session(identity.key, identity.parent_key, _load_summary(store, source, identity.key))
+        if isinstance(projected, ClaudeCall):
+            call = projected.call
+            action = _value(accept_call(call, database.find_call(store, source, session.key, call)))
+            if isinstance(action, Insert):
+                session = session._replace(summary=_value(update_summary(session.summary, call)))
+                database.insert_call(store, source, session.key, call)
+                inserted += 1
+
+    if session is not None:
+        parent_key = read_claude_parent(path, layout)
+        database.write_session(
+            store,
+            source,
+            session.key,
+            session.parent_key if parent_key is None else parent_key,
+            session.summary,
+            stored_model(session.summary),
+            SavedProgress(
+                file_key,
+                observed.device,
+                observed.inode,
+                next_offset,
+                *_anchors(handle, next_offset),
+                observed.size,
+                observed.mtime_ns,
+            ),
+            now,
+        )
+    return FileResult(inserted, False)
+
+
+def ingest_file(store: sqlite3.Connection, source: Source, path: Path, layout: Layout, now: UTC) -> FileResult | Error:
+    """Store one file in one transaction: all of it, or nothing when it is refused."""
+    database.begin(store)
+    try:
+        with _open_for_reading(path) as handle:
+            result = _read_file(store, source, path, layout, handle, now)
+        database.commit(store)
+    except Refused as refused:
+        return Error(refused.code)
+    finally:
+        database.rollback(store)  # does nothing after a commit
+    return result

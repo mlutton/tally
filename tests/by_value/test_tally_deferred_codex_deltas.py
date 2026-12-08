@@ -4,6 +4,8 @@ import importlib
 import importlib.util
 import unittest
 
+import test_tally_baseline as baseline
+
 
 class CodexRefused(unittest.TestCase):
     def test_codex_is_refused_at_admission_and_by_projection(self):
@@ -17,6 +19,15 @@ class CodexRefused(unittest.TestCase):
             with self.subTest(name):
                 self.assertIsInstance(result, records.Error)
                 self.assertEqual(result.code, "INVALID_SOURCE")
+
+
+
+class CodexRefusedByTheCommand(baseline.Command):
+    def test_codex_is_refused_and_no_database_is_made(self):
+        self.plain()
+        self.put("rollout-demo.jsonl", baseline.line({"type": "session_meta", "payload": {"id": "delta"}}))
+        self.refused(self.ingest(source="codex"), "INVALID_SOURCE", 0)
+        self.assertFalse(self.db.exists())
 
 
 if __name__ == "__main__":

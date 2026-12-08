@@ -4,6 +4,8 @@ import importlib
 import importlib.util
 import unittest
 
+import test_tally_baseline as baseline
+
 
 class SyntheticRefused(unittest.TestCase):
     def test_a_synthetic_record_is_refused_with_and_without_usage(self):
@@ -20,6 +22,17 @@ class SyntheticRefused(unittest.TestCase):
                 result = records.project_record("claude", source_record)
                 self.assertIsInstance(result, records.Error)
                 self.assertEqual(result.code, "INVALID_LINE")
+
+
+
+class SyntheticRefusedByTheCommand(baseline.Command):
+    def test_a_synthetic_record_refuses_its_file(self):
+        self.plain()
+        synthetic = baseline.record("syn", "m2")
+        synthetic["message"]["model"] = "<synthetic>"
+        self.put("syn.jsonl", baseline.line(baseline.record("syn")) + baseline.line(synthetic))
+        self.refused(self.ingest(), "INVALID_LINE", 1)
+        self.assertEqual(self.everything(), ([], []))
 
 
 if __name__ == "__main__":

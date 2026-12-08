@@ -4,6 +4,8 @@ import importlib
 import importlib.util
 import unittest
 
+import test_tally_baseline as baseline
+
 
 class EqualRepeatRefused(unittest.TestCase):
     def test_an_equal_repeat_is_a_conflict(self):
@@ -14,6 +16,15 @@ class EqualRepeatRefused(unittest.TestCase):
         result = counts.accept_call(call, call)
         self.assertIsInstance(result, records.Conflict)
         self.assertEqual(result.code, "CONFLICT")
+
+
+
+class EqualRepeatRefusedByTheCommand(baseline.Command):
+    def test_an_equal_repeat_refuses_its_file(self):
+        self.plain()
+        self.put("rep.jsonl", baseline.line(baseline.record("rep")) * 2)
+        self.refused(self.ingest(), "CONFLICT", 1)
+        self.assertEqual(self.everything(), ([], []))
 
 
 if __name__ == "__main__":
