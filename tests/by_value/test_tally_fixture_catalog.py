@@ -391,6 +391,15 @@ class HelperFailures(examples.Examples):
         message = self.failure(self.check_case, "baseline-single", "claude", self.case)
         self.assertIn("turns row 1: output_tokens is 9, expected 3", message)
 
+    def test_a_stored_time_from_outside_the_run_fails(self):
+        plain = self.ingest
+        for when in ("2000-01-01T00:00:00.000Z", "2999-01-01T00:00:00.000Z"):
+            with self.subTest(when):
+                self.ingest = plain
+                self.after_the_command(f"UPDATE sessions SET ingested_at = '{when}'")
+                message = self.failure(self.check_case, "baseline-single", "claude", self.case)
+                self.assertIn(f"sessions row 1: ingested_at is '{when}'", message)
+
     def test_a_step_that_should_be_refused_and_is_accepted_fails(self):
         refused = self.again | {"run": {"exit": 1, "refusal": "CHANGED_FILE", "file": 1}}
         message = self.failure(self.check_step, "claude", refused, self.root_used, self.db_used)
