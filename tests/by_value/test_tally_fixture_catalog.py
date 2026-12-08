@@ -1,0 +1,341 @@
+"""The worked examples are the bytes the specification gives, their expected rows hang together,
+and each task's template is ready to copy.
+
+This holds whatever the ingester can do so far: the command runs only on examples whose behaviour
+is already final.
+"""
+
+import ast
+import hashlib
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+
+from tests.by_value import tally_examples as examples
+from tests.by_value import test_no_test_passes_the_callers_environment as environment_guard
+
+JOIN = "2040/01/01/rollout-demo-join.jsonl"
+AGENT = "project/parent/subagents/agent-"
+BASE_LINE = (269, "799ad5d829902d0b09124d3a3db69c587930f5b1e80990190ee030f46d8c1cbe")
+JOINED = (941, "d9fceda0b6f861af7682a5da33cc843b96257ae2b813e68ee22b3f81770606f4")
+# example: {source file: (bytes, sha256)}. Pinned from docs/spec.md, "Worked examples".
+SOURCES = {
+    "baseline-single": {
+        "project/base.jsonl": (269, "231e39241af15fb31d912c101f09db7f318be616a57a42fb9715942ea75dd16c"),
+    },
+    "claude-blocks": {
+        "project/blocks.jsonl": (867, "1c73a1d922c430de01a97c3a41764232778887d2b8ce2515d60c2a702860679f"),
+    },
+    "claude-synthetic": {
+        "project/synth.jsonl": (545, "ec0f82a3156f3bc665ba88af0675bdd3d66a1bb1c268e654e67238bb797b0539"),
+    },
+    "claude-child": {
+        "project/parent.jsonl": (625, "d5cc6f211071c28b8ba1f6b0c17e638fe8debe7c24d1209f4f7844dfd6004acb"),
+        AGENT + "tiny.jsonl": (307, "46c1232bfac587a2cd474b57d7d4a2f8305e1a9b6ca01d215e3b73f0957a26c1"),
+        AGENT + "tiny.meta.json": (26, "5613384b264933cd3e93f3f980c026c7230a0de799492c193de9de5f542ed29d"),
+        AGENT + "loose.jsonl": (308, "30abbae0f874d718f264a6c0d549d423ddbb9464436a32f575abc78331ee2fc6"),
+        AGENT + "loose.meta.json": (27, "bc7ca73fc260e7c627a06a4e8c811b402027362b3501c01fd3ff2c8bec371fe9"),
+    },
+    "claude-attachment": {
+        "project/attach.jsonl": (827, "9eceec97208b5947083dda2a76104e0cb88db3e87ae88c47320d306c4943d465"),
+    },
+    "claude-resume": {
+        "project/resume.jsonl": (1298, "5d21f8e8a8d6cc7031949e76534c84837d74cca88e2452ff0e8f75af5f488d56"),
+    },
+    "partial-line": {
+        "unterminated/project/partial.jsonl": (543, "e41efa003a10e973bf3de4fc5c28cbd386f69974bddd7b17e413d9861b61aed6"),
+        "cut-object/project/partial.jsonl": (284, "de9da9f974ac3cbb892446d18ec07387f5654154537864725de3859e5276d115"),
+    },
+    "grew-file": {
+        "snapshot-a/project/grow.jsonl": BASE_LINE,
+        "snapshot-b/project/grow.jsonl": (825, "7aedad9418b07a553b4a2f26496d3b52450da0641030c2d7c25d90ece07ebbe5"),
+    },
+    "codex-deltas": {
+        "2040/01/01/rollout-demo-delta.jsonl": (2384, "8ea230c6e958fc7115df5be940aa24e452c805fe21bfff6e7fea6bc1d4a9150b"),
+    },
+    "codex-context": {JOIN: JOINED},
+    "replaced-file": {"snapshot-a/project/grow.jsonl": BASE_LINE, "snapshot-b/project/grow.jsonl": BASE_LINE},
+    "truncated-file": {
+        "snapshot-a/project/grow.jsonl": BASE_LINE,
+        "snapshot-b/project/grow.jsonl": (0, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"),
+    },
+    "codex-grew-file": {
+        "snapshot-a/" + JOIN: (817, "d67a8cf55513356c644d55453376643cfffb1996575e9d9284800cb122f25528"),
+        "snapshot-b/" + JOIN: JOINED,
+    },
+}
+TASKS = (
+    "skip_synthetic", "duplicate_blocks", "claude_rollups", "claude_child", "claude_parent_link", "claude_lineage",
+    "codex_deltas", "codex_context", "codex_model_backfill", "complete_lines", "append_progress",
+)
+NO_FINAL_NEWLINE = {
+    ("partial-line", "unterminated/project/partial.jsonl"),
+    ("partial-line", "cut-object/project/partial.jsonl"),
+    ("truncated-file", "snapshot-b/project/grow.jsonl"),
+}
+PARTIAL_OFFSET = 272
+
+
+def added_by_this_change(test):
+    """Fails by assertion, not by error, where the examples are not there."""
+    test.assertTrue((examples.DATA / "claude-blocks").is_dir(), "the worked examples are missing")
+
+
+class Bytes(unittest.TestCase):
+    def setUp(self):
+        added_by_this_change(self)
+
+    def test_the_folders_and_their_files(self):
+        self.assertEqual(sorted(path.name for path in examples.DATA.iterdir()), sorted([*SOURCES, "templates"]))
+        for example, files in SOURCES.items():
+            with self.subTest(example):
+                folder = examples.DATA / example
+                found = [path.relative_to(folder).as_posix() for path in folder.rglob("*") if not path.is_dir()]
+                self.assertEqual(sorted(found), sorted([*files, "expected.json"]))
+        self.assertEqual(
+            sorted(path.name for path in (examples.DATA / "templates").iterdir()),
+            sorted(f"test_tally_{task}.py.in" for task in TASKS),
+        )
+
+    def test_each_source_file_is_the_specified_bytes(self):
+        for example, files in SOURCES.items():
+            for name, (size, digest) in files.items():
+                with self.subTest(example=example, file=name):
+                    data = (examples.DATA / example / name).read_bytes()
+                    self.assertEqual((len(data), hashlib.sha256(data).hexdigest()), (size, digest))
+
+    def test_each_line_file_ends_as_the_specification_says(self):
+        for example, files in SOURCES.items():
+            for name in files:
+                if name.endswith(".jsonl"):
+                    with self.subTest(example=example, file=name):
+                        data = (examples.DATA / example / name).read_bytes()
+                        self.assertEqual(data.endswith(b"\n"), (example, name) not in NO_FINAL_NEWLINE)
+
+    def test_the_first_growth_snapshot_starts_the_second(self):
+        for example, name in (("grew-file", "project/grow.jsonl"), ("codex-grew-file", JOIN)):
+            with self.subTest(example):
+                first = (examples.DATA / example / "snapshot-a" / name).read_bytes()
+                second = (examples.DATA / example / "snapshot-b" / name).read_bytes()
+                self.assertTrue(second.startswith(first) and len(second) > len(first))
+
+
+class Expectations(unittest.TestCase):
+    def setUp(self):
+        added_by_this_change(self)
+
+    def steps(self):
+        """Every step of every example, with the one before it in the same case."""
+        for example in SOURCES:
+            for case in examples.load(example)["cases"]:
+                previous = None
+                for step in case["steps"]:
+                    yield example, case["label"], previous, step
+                    previous = step
+
+    def test_each_expected_file_has_the_layout(self):
+        for example in SOURCES:
+            with self.subTest(example):
+                expected = examples.load(example)
+                self.assertEqual(examples.layout_errors(expected), [])
+                self.assertEqual(expected["source"], "codex" if example.startswith("codex") else "claude")
+
+    def test_each_session_row_is_the_fold_of_its_turn_rows(self):
+        for example, case, _, step in self.steps():
+            with self.subTest(example=example, case=case, step=step["label"]):
+                keys = [row["session_key"] for row in step["sessions"]]
+                self.assertEqual(keys, sorted(set(keys)))
+                calls = [(row["session_key"], row["call_key"]) for row in step["turns"]]
+                self.assertEqual(calls, sorted(set(calls)))
+                self.assertLessEqual({key for key, _ in calls}, set(keys))
+                for session in step["sessions"]:
+                    folded = examples.fold([row for row in step["turns"] if row["session_key"] == session["session_key"]])
+                    self.assertEqual({column: session[column] for column in folded}, folded)
+
+    def test_each_offset_is_past_the_last_newline_of_the_file_read(self):
+        installed = {}
+        for example, case, previous, step in self.steps():
+            if previous is None:
+                installed = {}
+            if "from" in step:
+                folder = examples.DATA / example / step["from"]
+                for path in folder.rglob("*"):
+                    if path.is_file() and path.name != "expected.json":
+                        installed[path.relative_to(folder).as_posix()] = path.read_bytes()
+            if step["run"]["exit"] != 0:
+                continue
+            with self.subTest(example=example, case=case, step=step["label"]):
+                for session in step["sessions"]:
+                    data = installed[session["file"]]
+                    offset = PARTIAL_OFFSET if example == "partial-line" else len(data)
+                    self.assertEqual((session["next_offset"], data.rfind(b"\n") + 1), (offset, offset))
+
+    def test_a_refused_or_unchanged_step_repeats_the_rows_before_it(self):
+        for example, case, previous, step in self.steps():
+            if step["operation"] == "none" or step["run"]["exit"] != 0:
+                with self.subTest(example=example, case=case, step=step["label"]):
+                    self.assertEqual((step["sessions"], step["turns"]), (previous["sessions"], previous["turns"]))
+
+    def test_the_layout_check_names_what_is_wrong(self):
+        good = examples.load("grew-file")
+        self.assertEqual(examples.layout_errors(good), [])
+        for name, change in (
+            ("a missing source", lambda made: made.pop("source")),
+            ("an unknown operation", lambda made: made["cases"][0]["steps"][1].update(operation="move")),
+            ("no from", lambda made: made["cases"][0]["steps"][1].pop("from")),
+            ("an install that is not first", lambda made: made["cases"][0]["steps"][1].update(operation="install")),
+            ("a short run", lambda made: made["cases"][0]["steps"][0]["run"].pop("files")),
+            ("a column missing", lambda made: made["cases"][0]["steps"][0]["turns"][0].pop("model")),
+            ("four counts", lambda made: made["cases"][0]["steps"][0]["sessions"][0]["counts"].pop()),
+        ):
+            with self.subTest(name):
+                made = json.loads(json.dumps(good))
+                change(made)
+                self.assertNotEqual(examples.layout_errors(made), [])
+
+    def test_one_installed_file_keeps_only_its_session(self):
+        step = examples.load("claude-child")["cases"][0]["steps"][0]
+        one = examples.restrict(step, ["project/parent.jsonl"])
+        self.assertEqual([row["session_key"] for row in one["sessions"]], ["session:parent"])
+        self.assertEqual([row["call_key"] for row in one["turns"]], ["m4"])
+        self.assertEqual(one["run"], {"exit": 0, "files": 1, "inserted_turns": 1, "pending_files": 0})
+
+    def test_a_model_given_replaces_every_model(self):
+        step = examples.load("codex-deltas")["cases"][0]["steps"][0]
+        facts = {row["file"]: {} for row in step["sessions"]}
+        sessions, turns = examples.expected_rows("codex", step, facts, None, model=None)
+        self.assertEqual([row["model"] for row in sessions + turns], [None, None, None])
+
+
+class FileOperations(unittest.TestCase):
+    """The four operations, on files alone."""
+
+    def setUp(self):
+        added_by_this_change(self)
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.first = examples.DATA / "grew-file" / "snapshot-a"
+        self.second = examples.DATA / "grew-file" / "snapshot-b"
+        self.name = "project/grow.jsonl"
+        self.path = self.root / self.name
+
+    def installed(self):
+        """The first snapshot in place, with an old modification time that no new write would give."""
+        examples.install(self.first, self.root)
+        os.utime(self.path, ns=(1_000_000_000, 1_000_000_000))
+        return self.path.stat()
+
+    def test_install_copies_the_snapshot_and_not_the_expected_file(self):
+        examples.install(examples.DATA / "claude-blocks", self.root)
+        found = [path.relative_to(self.root).as_posix() for path in self.root.rglob("*") if path.is_file()]
+        self.assertEqual(found, ["project/blocks.jsonl"])
+
+    def test_install_can_take_one_file(self):
+        examples.install(examples.DATA / "claude-child", self.root, only=["project/parent.jsonl"])
+        found = [path.relative_to(self.root).as_posix() for path in self.root.rglob("*") if path.is_file()]
+        self.assertEqual(found, ["project/parent.jsonl"])
+
+    def test_append_adds_the_rest_to_the_same_inode(self):
+        before = self.installed()
+        examples.append(self.second, self.root)
+        self.assertEqual(self.path.read_bytes(), (self.second / self.name).read_bytes())
+        self.assertEqual(self.path.stat().st_ino, before.st_ino)
+
+    def test_append_refuses_bytes_that_do_not_continue_the_installed_file(self):
+        self.installed()
+        self.path.write_bytes(b"other\n")
+        with self.assertRaises(AssertionError):
+            examples.append(self.second, self.root)
+        self.assertEqual(self.path.read_bytes(), b"other\n")
+
+    def test_replace_puts_a_new_inode_with_the_old_times(self):
+        before = self.installed()
+        examples.replace(self.second, self.root)
+        after = self.path.stat()
+        self.assertEqual(self.path.read_bytes(), (self.second / self.name).read_bytes())
+        self.assertNotEqual(after.st_ino, before.st_ino)
+        self.assertEqual(after.st_mtime_ns, before.st_mtime_ns)
+        self.assertEqual([path.name for path in self.path.parent.iterdir()], ["grow.jsonl"])
+
+    def test_truncate_cuts_the_same_inode(self):
+        before = self.installed()
+        examples.truncate(examples.DATA / "truncated-file" / "snapshot-b", self.root)
+        self.assertEqual(self.path.read_bytes(), b"")
+        self.assertEqual(self.path.stat().st_ino, before.st_ino)
+
+
+class FinalBehaviour(examples.Examples):
+    """The examples whose behaviour no later task changes, run through the command."""
+
+    def setUp(self):
+        added_by_this_change(self)
+        super().setUp()
+
+    def test_one_call_and_an_unchanged_second_run(self):
+        self.check_example("baseline-single")
+
+    def test_a_replaced_file(self):
+        self.check_example("replaced-file")
+
+    def test_a_truncated_file(self):
+        self.check_example("truncated-file")
+
+    def test_the_first_snapshot_of_a_growing_file(self):
+        self.check_example("grew-file", steps=1)
+
+    def test_the_comparison_reports_each_column(self):
+        expected = examples.load("baseline-single")
+        step = expected["cases"][0]["steps"][0]
+        first = examples.baseline.stamp()
+        root, db = self.check_case("baseline-single", "claude", expected["cases"][0], steps=1)
+        window = examples.Between(first, examples.baseline.stamp())
+        facts = {
+            row["file"]: examples.file_facts("claude", root / row["file"], row["next_offset"])
+            for row in step["sessions"]
+        }
+        wanted = dict(zip(("sessions", "turns"), examples.expected_rows("claude", step, facts, window), strict=True))
+        actual = dict(zip(("sessions", "turns"), examples.read_tables(db), strict=True))
+        for table, rows in actual.items():
+            self.assertEqual(examples.mismatches(table, wanted[table], rows), [])
+            self.assertNotEqual(examples.mismatches(table, wanted[table], []), [])
+            for column, value in rows[0].items():
+                with self.subTest(table=table, column=column):
+                    if column == "ingested_at":
+                        other = "2000-01-01T00:00:00.000Z"
+                    elif column == "context_json":
+                        other = '{"t":"other"}'
+                    else:
+                        other = value + 1 if isinstance(value, int) else f"{value}x"
+                    changed = [rows[0] | {column: other}]
+                    self.assertNotEqual(examples.mismatches(table, wanted[table], changed), [])
+                    self.assertEqual(examples.mismatches(table, wanted[table], changed, skip=(column,)), [])
+                    missing = [{name: held for name, held in rows[0].items() if name != column}]
+                    self.assertNotEqual(examples.mismatches(table, wanted[table], missing), [])
+
+
+class Templates(unittest.TestCase):
+    def setUp(self):
+        added_by_this_change(self)
+
+    def test_each_template_is_ready_to_copy(self):
+        for task in TASKS:
+            with self.subTest(task):
+                path = examples.DATA / "templates" / f"test_tally_{task}.py.in"
+                source = path.read_text(encoding="utf-8")
+                compile(source, path.name, "exec")
+                methods = [
+                    item.name
+                    for node in ast.parse(source).body
+                    if isinstance(node, ast.ClassDef)
+                    for item in node.body
+                    if isinstance(item, ast.FunctionDef)
+                ]
+                self.assertIn(f"test_{task}", methods)
+                self.assertEqual(environment_guard.violations(source), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

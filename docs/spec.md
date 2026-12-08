@@ -183,7 +183,7 @@ The observed file facts for plan_read are path digest, device/inode, snapshot si
 
 ## Worked examples
 
-JSONL blocks show all bytes except that the final line is newline-terminated unless explicitly labelled otherwise. All text, ids and model names are fabricated. A turn row summary below gives key, model, time and tuple. Session rows list call_count and the summed tuple. Unless noted, session times are the first and last turn times shown, parent is null and model is the displayed one. The fixture builder supplies a fixed clock and derives file identity and progress from the fixture on disk.
+JSONL blocks show all bytes except that the final line is newline-terminated unless explicitly labelled otherwise. All text, ids and model names are fabricated. A turn row summary below gives key, model, time and tuple. Session rows list call_count and the summed tuple. Unless noted, session times are the first and last turn times shown, parent is null and model is the displayed one. A test checks `ingested_at` against two clock samples it takes around the command, and derives file identity and progress from the installed fixture.
 
 ### baseline-single
 

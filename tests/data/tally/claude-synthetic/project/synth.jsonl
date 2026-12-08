@@ -1,0 +1,2 @@
+{"type":"assistant","sessionId":"synth","timestamp":"2040-01-01T00:00:01.000Z","message":{"id":"m0","model":"<synthetic>","usage":{"input_tokens":0,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"output_tokens":0,"output_tokens_details":{"thinking_tokens":0}}}}
+{"type":"assistant","sessionId":"synth","timestamp":"2040-01-01T00:00:02.000Z","message":{"id":"m3","model":"demo-c","usage":{"input_tokens":4,"cache_read_input_tokens":2,"cache_creation_input_tokens":1,"output_tokens":3,"output_tokens_details":{"thinking_tokens":1}}}}

@@ -1,0 +1,22 @@
+{
+ "source": "claude",
+ "cases": [
+  {
+   "label": "one",
+   "steps": [
+    {
+     "label": "installed",
+     "operation": "install",
+     "from": ".",
+     "run": {"exit": 0, "files": 1, "inserted_turns": 1, "pending_files": 0},
+     "sessions": [
+      {"session_key": "session:attach", "parent_session_key": null, "model": "demo-c", "started_at": "2040-01-01T00:00:01.000Z", "ended_at": "2040-01-01T00:00:01.000Z", "call_count": 1, "counts": [4, 2, 1, 3, 1], "file": "project/attach.jsonl", "next_offset": 827, "context": {}}
+     ],
+     "turns": [
+      {"session_key": "session:attach", "call_key": "m7", "source_turn_id": null, "timestamp": "2040-01-01T00:00:01.000Z", "model": "demo-c", "counts": [4, 2, 1, 3, 1]}
+     ]
+    }
+   ]
+  }
+ ]
+}

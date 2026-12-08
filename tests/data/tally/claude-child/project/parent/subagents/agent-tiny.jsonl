@@ -1,0 +1,1 @@
+{"type":"assistant","sessionId":"parent","timestamp":"2040-01-01T00:00:03.000Z","message":{"id":"m5","model":"demo-c","usage":{"input_tokens":7,"cache_read_input_tokens":3,"cache_creation_input_tokens":2,"output_tokens":4,"output_tokens_details":{"thinking_tokens":1}}},"isSidechain":true,"agentId":"tiny"}
