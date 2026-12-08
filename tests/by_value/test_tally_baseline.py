@@ -565,6 +565,7 @@ class Databases(Command):
             ("a link", f"{self.work}/nowhere/../link.db"),
             ("not a database", f"{self.work}/nowhere/../plain.db"),
             ("a new name", f"{self.work}/nowhere/../tally.db"),
+            ("a new name after a file", f"{self.work}/made.db/../tally.db"),
             ("a file before the dots", f"{self.work}/made.db/../other.db"),
             ("relative", "nowhere/../other.db"),
         ):
@@ -575,6 +576,7 @@ class Databases(Command):
                 self.assertFalse(self.db.exists())
 
     def test_two_dots_after_a_linked_folder_name_the_file_the_system_names(self):
+        """Pins behaviour the one database path kept: the system's own reading of the dots."""
         (self.work / "far" / "deep").mkdir(parents=True)
         (self.work / "near").symlink_to(self.work / "far" / "deep", target_is_directory=True)
         other = self.theirs("tally.db")
@@ -584,6 +586,7 @@ class Databases(Command):
         self.assertEqual(other.read_bytes(), before)
 
     def test_a_name_with_characters_a_uri_would_read_is_that_file(self):
+        """Pins behaviour the one database path kept: no character of a name is read as part of a URI."""
         for name in ("a?mode=ro.db", "b#c.db", "d%20e.db", "f g.db", ":memory:"):
             with self.subTest(name):
                 self.accepted(self.ingest(db=f"./{name}"), 1, 1)
@@ -657,7 +660,7 @@ class Usage(Command):
             ("an unknown source", ("ingest", "--source", "other", *root, *db)),
             ("an unknown flag", ("ingest", *source, *root, *db, "--now", "2040")),
             ("no command", ()),
-            ("an abbreviation before the command", ("--he",)),
+            ("an abbreviation before the command", ("--he",)),  # pins a parser setting, unchanged
         ):
             with self.subTest(name):
                 result = self.run_cli(*arguments)
