@@ -412,7 +412,23 @@ class HelperFailures(examples.Examples):
         wrong["steps"][0]["sessions"][0]["parent_session_key"] = "session:other"
         self.failure(self.check_case, "baseline-single", "claude", wrong)
         self.check_case("baseline-single", "claude", wrong, skip=("parent_session_key",))
-        self.check_case("baseline-single", "claude", self.case, steps=1, only=["project/none.jsonl"])
+
+    def test_only_and_steps_choose_what_is_installed_and_run(self):
+        """No command runs here: `check_step` is replaced by a record of what it was handed."""
+        handed = []
+
+        def record(source, step, root, db, *options):
+            installed = [name for _, name in examples.snapshot_files(root)]
+            handed.append((step["label"], installed, [row["file"] for row in step["sessions"]]))
+
+        self.check_step = record
+        self.check_case("baseline-single", "claude", self.case, steps=1)
+        self.assertEqual([label for label, _, _ in handed], ["installed"])
+        handed.clear()
+        child = examples.load("claude-child")["cases"][0]
+        self.check_case("claude-child", "claude", child, only=["project/parent.jsonl"])
+        ((_, installed, rows),) = handed
+        self.assertEqual((installed, rows), (["project/parent.jsonl"], ["project/parent.jsonl"]))
 
     def test_a_failed_case_names_its_step(self):
         wrong = json.loads(json.dumps(self.case))
@@ -423,9 +439,9 @@ class HelperFailures(examples.Examples):
 
     def test_an_example_runs_each_of_its_cases(self):
         ran = []
-        self.check_case = lambda example, source, case, **options: ran.append(case["label"])
-        self.check_example("partial-line")
-        self.assertEqual(ran, ["unterminated", "cut-object"])
+        self.check_case = lambda example, source, case, **options: ran.append((case["label"], options))
+        self.check_example("partial-line", steps=1)
+        self.assertEqual(ran, [("unterminated", {"steps": 1}), ("cut-object", {"steps": 1})])
 
 
 def _sql(value):
@@ -452,6 +468,8 @@ class Judging(unittest.TestCase):
             ("accepted, wrong exit", accepted, 1, printed, ""),
             ("accepted, something on standard error", accepted, 0, printed, "warning\n"),
             ("accepted, other counts", accepted, 0, printed.replace('"files": 1', '"files": 2'), ""),
+            ("accepted, true for a count", accepted, 0, printed.replace('"files": 1', '"files": true'), ""),
+            ("accepted, a count with a fraction", accepted, 0, printed.replace('"files": 1', '"files": 1.0'), ""),
             ("accepted, not JSON", accepted, 0, "done\n", ""),
             ("accepted, no newline", accepted, 0, printed.rstrip(), ""),
             ("refused, wrong exit", refused, 2, "", line),

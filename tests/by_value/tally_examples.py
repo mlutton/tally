@@ -233,7 +233,8 @@ def run_faults(run, returncode, stdout, stderr):
             printed = None
         if stderr:
             found.append(f"standard error is not empty: {stderr}")
-        if printed != counts or stdout.count("\n") != 1:
+        # Compared as written: by == alone, true and 1.0 would pass for 1.
+        if json.dumps(printed, sort_keys=True) != json.dumps(counts, sort_keys=True) or stdout.count("\n") != 1:
             found.append(f"standard output is {stdout!r}, expected one line of {json.dumps(counts)}")
     else:
         start = f"ingest refused: {run['refusal']} file={run['file']}: "
