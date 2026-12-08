@@ -213,6 +213,22 @@ def mismatches(table, expected, actual, skip=()):
     return found
 
 
+def rewritten(before, after):
+    """One line for each stored value that differs between two reads of both tables."""
+    found = []
+    for table, old, new in zip(("sessions", "turns"), before, after, strict=True):
+        if len(old) != len(new):
+            found.append(f"{table}: {len(old)} rows before, now {len(new)}")
+            continue
+        for number, (was, now) in enumerate(zip(old, new, strict=True)):
+            found.extend(
+                f"{table} row {number + 1}: {column} was {was[column]!r}, now {now[column]!r}"
+                for column in was
+                if was[column] != now[column]
+            )
+    return found
+
+
 # Files and the database.
 
 
@@ -323,7 +339,10 @@ class Examples(baseline.Command):
         root.mkdir()
         for step in case["steps"][:steps]:
             apply(example, step, root, only)
-            self.check_step(source, restrict(step, only), root, db, skip, model)
+            try:
+                self.check_step(source, restrict(step, only), root, db, skip, model)
+            except AssertionError as error:
+                raise self.failureException(f"step {step['label']!r}: {error}") from error
         return root, db
 
     def check_step(self, source, step, root, db, skip=(), model=AS_WRITTEN):
@@ -344,7 +363,9 @@ class Examples(baseline.Command):
         else:
             self.refused(result, run["refusal"], run["file"])
         if unchanged:
-            self.assertEqual(read_tables(db), before)
+            found = rewritten(before, read_tables(db))
+            if found:
+                self.fail("this run must leave every row as it was:\n" + "\n".join(found))
         else:
             self.compare(source, step, root, db, Between(first, last), skip, model)
 
@@ -354,4 +375,5 @@ class Examples(baseline.Command):
         sessions, turns = expected_rows(source, step, facts, window, model)
         got_sessions, got_turns = read_tables(db)
         found = mismatches("sessions", sessions, got_sessions, skip) + mismatches("turns", turns, got_turns)
-        self.assertEqual("\n".join(found), "")
+        if found:  # fail, not assertEqual: a long difference would be cut short
+            self.fail("the stored rows are not the expected ones:\n" + "\n".join(found))

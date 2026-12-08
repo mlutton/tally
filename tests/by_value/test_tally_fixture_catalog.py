@@ -192,6 +192,9 @@ class Expectations(unittest.TestCase):
             ("a count of files in words", lambda made: made["cases"][0]["steps"][0]["run"].update(files="1")),
             ("a context that is not an object", lambda made: made["cases"][0]["steps"][0]["sessions"][0].update(context="")),
             ("a boolean offset", lambda made: made["cases"][0]["steps"][0]["sessions"][0].update(next_offset=True)),
+            ("a count in words", lambda made: made["cases"][0]["steps"][0]["turns"][0].update(counts=["4", 2, 1, 3, 1])),
+            ("a refused file named", lambda made: made["cases"][0]["steps"][1].update(
+                run={"exit": 1, "refusal": "CHANGED_FILE", "file": "grow.jsonl"})),
         ):
             with self.subTest(name):
                 made = json.loads(json.dumps(good))
@@ -271,8 +274,8 @@ class FileOperations(unittest.TestCase):
 
 
 class FinalBehaviour(examples.Examples):
-    """The examples whose behaviour no later task changes, run through the command. These pin
-    unchanged behaviour of the command: only the examples and the helper are new.
+    """The examples whose behaviour no later task changes, run through the command. The runs pin
+    unchanged behaviour of the command; the test of the comparison tests the new helper.
     """
 
     def setUp(self):
@@ -319,6 +322,113 @@ class FinalBehaviour(examples.Examples):
                     self.assertEqual(examples.mismatches(table, wanted[table], changed, skip=(column,)), [])
                     missing = [{name: held for name, held in rows[0].items() if name != column}]
                     self.assertNotEqual(examples.mismatches(table, wanted[table], missing), [])
+
+
+class HelperFailures(examples.Examples):
+    """The helper's own checks, on the one-call example: they fail when they should, and say why."""
+
+    def setUp(self):
+        require_examples(self)
+        super().setUp()
+        self.case = examples.load("baseline-single")["cases"][0]
+        self.installed, self.again = self.case["steps"]
+        self.first = examples.baseline.stamp()
+        self.root_used, self.db_used = self.check_case("baseline-single", "claude", self.case, steps=1)
+        self.window = examples.Between(self.first, examples.baseline.stamp())
+
+    def failure(self, check, *arguments):
+        """The message `check` fails with; the test fails when it passes."""
+        try:
+            check(*arguments)
+        except AssertionError as error:
+            return str(error)
+        self.fail(f"{check.__name__} passed")
+
+    def compared(self):
+        self.compare("claude", self.installed, self.root_used, self.db_used, self.window)
+
+    def test_a_change_to_any_stored_column_fails_the_comparison(self):
+        self.compared()
+        for table, rows in zip(("sessions", "turns"), examples.read_tables(self.db_used), strict=True):
+            for column, value in rows[0].items():
+                with self.subTest(table=table, column=column):
+                    other = value + 1 if isinstance(value, int) else f"{value}x"
+                    self.change(self.db_used, f"UPDATE {table} SET {column} = {_sql(other)}")
+                    self.assertIn(column, self.failure(self.compared))
+                    self.change(self.db_used, f"UPDATE {table} SET {column} = {_sql(value)}")
+        self.compared()
+
+    def test_a_failed_comparison_lists_every_differing_column(self):
+        (row,) = examples.read_tables(self.db_used)[0]
+        for column, value in row.items():
+            other = value + 1 if isinstance(value, int) else f"{value}x"
+            self.change(self.db_used, f"UPDATE sessions SET {column} = {_sql(other)}")
+        message = self.failure(self.compared)
+        for column in row:
+            self.assertIn(f"sessions row 1: {column} is ", message)
+
+    def test_an_unchanged_step_that_rewrites_a_row_fails_and_names_the_column(self):
+        self.check_step("claude", self.again, self.root_used, self.db_used)
+        command = self.ingest
+
+        def rewriting(**arguments):
+            result = command(**arguments)
+            self.change(self.db_used, "UPDATE turns SET model = 'other'")
+            return result
+
+        self.ingest = rewriting
+        message = self.failure(self.check_step, "claude", self.again, self.root_used, self.db_used)
+        self.assertIn("turns row 1: model was 'demo-c', now 'other'", message)
+
+    def test_two_reads_are_compared_value_by_value(self):
+        stored = examples.read_tables(self.db_used)
+        for table in ("sessions", "turns"):
+            with self.subTest(table):
+                before = examples.read_tables(self.db_used)
+                changed = tuple([row | {"model": "other"} for row in rows] for rows in before)
+                made = {"sessions": (changed[0], before[1]), "turns": (before[0], changed[1])}[table]
+                self.assertEqual(
+                    examples.rewritten(before, made), [f"{table} row 1: model was 'demo-c', now 'other'"]
+                )
+        self.assertEqual(examples.rewritten(stored, stored), [])
+        self.assertEqual(examples.rewritten(stored, (stored[0], [])), ["turns: 1 rows before, now 0"])
+
+    def test_a_failed_case_names_its_step(self):
+        wrong = json.loads(json.dumps(self.case))
+        wrong["steps"][1]["run"]["inserted_turns"] = 1
+        self.assertIn(
+            "step 'unchanged'", self.failure(self.check_case, "baseline-single", "claude", wrong)
+        )
+
+    def test_an_example_runs_each_of_its_cases(self):
+        ran = []
+        self.check_case = lambda example, source, case, **options: ran.append(case["label"])
+        self.check_example("partial-line")
+        self.assertEqual(ran, ["unterminated", "cut-object"])
+
+    def test_the_comparison_reports_differences_a_changed_value_does_not_show(self):
+        row = {"call_key": "m1", "input_tokens": 1}
+        window = examples.Between("2040-01-01T00:00:01.000Z", "2040-01-01T00:00:02.000Z")
+        timed = {"ingested_at": window}
+        self.assertEqual(examples.mismatches("turns", [row, row], [row, row]), [])
+        self.assertEqual(examples.mismatches("sessions", [timed], [{"ingested_at": window.last}]), [])
+        for name, wanted, got in (
+            ("an added column", [row], [row | {"extra": 1}]),
+            ("the second row", [row, row], [row, row | {"input_tokens": 2}]),
+            ("a row too many", [row], [row, row]),
+            ("a boolean for a number", [row], [row | {"input_tokens": True}]),
+            ("a time after the window", [timed], [{"ingested_at": "2040-01-01T00:00:03.000Z"}]),
+            ("a time without milliseconds", [timed], [{"ingested_at": "2040-01-01T00:00:01Z"}]),
+        ):
+            with self.subTest(name):
+                self.assertNotEqual(examples.mismatches("turns", wanted, got), [])
+
+
+def _sql(value):
+    """A stored value written as an SQL literal."""
+    if value is None:
+        return "NULL"
+    return str(value) if isinstance(value, int) else "'" + value.replace("'", "''") + "'"
 
 
 class Templates(unittest.TestCase):
