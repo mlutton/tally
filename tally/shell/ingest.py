@@ -41,7 +41,7 @@ from tally.core.records import (
     decode_line,
     project_record,
 )
-from tally.shell import store as database
+from tally.shell import store as sql
 
 ANCHOR_BYTES = 4096
 
@@ -59,7 +59,7 @@ class Refused(Exception):
         self.code = code
 
 
-def _value(result):
+def _unwrap(result):
     """The result, unless the core returned an error or a conflict."""
     if isinstance(result, (Error, Conflict)):
         raise Refused(result.code)
@@ -84,8 +84,8 @@ def root_facts(root: str) -> RootFacts:
 
 def database_facts(db: str, root: str) -> DatabaseFacts:
     """What is at the database path. The header is read as bytes, from a regular file only."""
-    if not db:
-        raise FileNotFoundError("no database path")
+    if os.path.basename(db) in ("", ".", ".."):  # Path would drop a trailing slash and name another file
+        raise FileNotFoundError("the database path names no file")
     path = Path(db)
     under_root = Path(os.path.realpath(path)).is_relative_to(os.path.realpath(root))
     try:
@@ -166,12 +166,12 @@ class _Session(NamedTuple):
 def _load_summary(store: sqlite3.Connection, source: Source, session_key: str) -> Summary:
     """The summary of the calls already stored, folded one row at a time."""
     summary = new_summary()
-    for call in database.session_calls(store, source, session_key):
-        summary = _value(update_summary(summary, call))
+    for call in sql.session_calls(store, source, session_key):
+        summary = _unwrap(update_summary(summary, call))
     return summary
 
 
-def _facts(projected: Session | ClaudeCall) -> IdentityFacts:
+def _identity_facts(projected: Session | ClaudeCall) -> IdentityFacts:
     if isinstance(projected, Session):
         return IdentityFacts(projected.native_id, projected.parent_thread_id, None, False, None)
     call: Call = projected.call
@@ -186,7 +186,7 @@ def _read_file(
     if not stat.S_ISREG(facts.st_mode):
         raise OSError("not a regular file")
     file_key = _file_key(source, path)
-    saved = database.saved_progress(store, source, file_key)
+    saved = sql.saved_progress(store, source, file_key)
     saved_key, progress = (None, None) if saved is None else saved
     observed = ObservedFile(
         file_key,
@@ -210,26 +210,26 @@ def _read_file(
     next_offset = offset
     handle.seek(offset)
     for line, next_offset in iter_complete_lines(handle, offset, observed.size):
-        projected = _value(project_record(source, _value(decode_line(line))))
+        projected = _unwrap(project_record(source, _unwrap(decode_line(line))))
         if isinstance(projected, Ignore):
             continue
         if not isinstance(projected, (Session, ClaudeCall)):
             raise Refused("INVALID_LINE")  # no other kind of record is handled yet
-        identity = _value(session_identity(source, layout, _facts(projected)))
+        identity = _unwrap(session_identity(source, layout, _identity_facts(projected)))
         if session is None:
-            _value(claim_session(database.session_file_key(store, source, identity.key), file_key))
+            _unwrap(claim_session(sql.session_file_key(store, source, identity.key), file_key))
             session = _Session(identity.key, identity.parent_key, _load_summary(store, source, identity.key))
         if isinstance(projected, ClaudeCall):
             call = projected.call
-            action = _value(accept_call(call, database.find_call(store, source, session.key, call)))
+            action = _unwrap(accept_call(call, sql.find_call(store, source, session.key, call)))
             if isinstance(action, Insert):
-                session = session._replace(summary=_value(update_summary(session.summary, call)))
-                database.insert_call(store, source, session.key, call)
+                session = session._replace(summary=_unwrap(update_summary(session.summary, call)))
+                sql.insert_call(store, source, session.key, call)
                 inserted += 1
 
     if session is not None:
         parent_key = read_claude_parent(path, layout)
-        database.write_session(
+        sql.write_session(
             store,
             source,
             session.key,
@@ -252,13 +252,13 @@ def _read_file(
 
 def ingest_file(store: sqlite3.Connection, source: Source, path: Path, layout: Layout, now: UTC) -> FileResult | Error:
     """Store one file in one transaction: all of it, or nothing when it is refused."""
-    database.begin(store)
+    sql.begin(store)
     try:
         with _open_for_reading(path) as handle:
             result = _read_file(store, source, path, layout, handle, now)
-        database.commit(store)
+        sql.commit(store)
     except Refused as refused:
         return Error(refused.code)
     finally:
-        database.rollback(store)  # does nothing after a commit
+        sql.rollback(store)  # does nothing after a commit
     return result

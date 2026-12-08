@@ -30,9 +30,15 @@ class SyntheticRefusedByTheCommand(baseline.Command):
         self.plain()
         synthetic = baseline.record("syn", "m2")
         synthetic["message"]["model"] = "<synthetic>"
-        self.put("syn.jsonl", baseline.line(baseline.record("syn")) + baseline.line(synthetic))
-        self.refused(self.ingest(), "INVALID_LINE", 1)
-        self.assertEqual(self.everything(), ([], []))
+        for number, usage in enumerate((True, False)):
+            with self.subTest(usage=usage):
+                if not usage:
+                    del synthetic["message"]["usage"]
+                root, db = self.work / f"root{number}", self.work / f"{number}.db"
+                data = baseline.line(baseline.record("syn")) + baseline.line(synthetic)
+                self.put("syn.jsonl", data, root=root)
+                self.refused(self.ingest(root=root, db=db), "INVALID_LINE", 1)
+                self.assertEqual(self.everything(db), ([], []))
 
 
 if __name__ == "__main__":

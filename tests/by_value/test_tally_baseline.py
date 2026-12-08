@@ -538,11 +538,14 @@ class Databases(Command):
             ("no such folder", str(self.work / "nowhere" / "tally.db")),
             ("below a file", str(self.work / "made.db" / "tally.db")),
             ("a folder", str(self.work)),
+            ("a trailing slash", f"{self.db}/"),
+            ("a trailing dot", f"{self.work / 'made.db'}/."),
             ("empty", ""),
         ):
             with self.subTest(name):
                 result = self.run_cli("ingest", "--source", "claude", "--root", str(self.root), "--db", db)
                 self.refused(result, "INVALID_DATABASE", 0)
+                self.assertFalse(self.db.exists())
 
     def test_a_database_left_with_a_journal_by_a_killed_writer_is_recovered(self):
         db = self.stored()

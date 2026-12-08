@@ -4,7 +4,7 @@ Success prints one JSON line with `files`, `inserted_turns` and `pending_files`.
 on standard error, with no success line; files stored before it stay stored. See docs/spec.md, "Command".
 
 Exit codes:
-  0  every file found was considered and stored or left unchanged
+  0  every file found was considered and stored or left unchanged (or --help printed the help)
   1  refused; the line on standard error gives the reason word and the file's number (0 before the first)
   2  usage: a flag missing, repeated, abbreviated or unknown, or an unknown source
 """
