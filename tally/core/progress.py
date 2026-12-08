@@ -1,0 +1,44 @@
+"""Where a read starts, how far it may advance, and the line limit."""
+
+from tally.core.records import (
+    Advance,
+    ChangedFile,
+    Continue,
+    Error,
+    ObservedFile,
+    SavedProgress,
+    Start,
+    StopBeforeLine,
+)
+
+MAX_LINE_BYTES = 8388608  # newline included
+
+
+def plan_read(saved: SavedProgress | None, observed: ObservedFile) -> Start | Continue | ChangedFile:
+    """A new file starts; a registered one continues only when unchanged and fully read."""
+    if saved is None:
+        return Start()
+    unchanged = (
+        observed.file_key == saved.file_key
+        and observed.device == saved.device
+        and observed.inode == saved.inode
+        and observed.head_sha256 == saved.head_sha256
+        and observed.tail_sha256 == saved.tail_sha256
+        and observed.size == saved.observed_size == saved.next_offset
+        and observed.mtime_ns == saved.observed_mtime_ns
+    )
+    if unchanged:
+        return Continue(saved.next_offset)
+    return ChangedFile()
+
+
+def line_progress(offset: int, byte_length: int, terminated: bool, snapshot_end: int) -> Advance | StopBeforeLine:
+    if terminated and offset + byte_length <= snapshot_end:
+        return Advance(offset + byte_length)
+    return StopBeforeLine()
+
+
+def line_limit(byte_length: int) -> Error | None:
+    if byte_length > MAX_LINE_BYTES:
+        return Error("LIMIT")
+    return None
