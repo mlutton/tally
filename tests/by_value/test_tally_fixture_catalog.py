@@ -6,12 +6,16 @@ is already final.
 """
 
 import ast
+import contextlib
 import hashlib
+import inspect
 import json
 import os
 import tempfile
+import types
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from tests.by_value import tally_examples as examples
 from tests.by_value import test_no_test_passes_the_callers_environment as environment_guard
@@ -442,6 +446,188 @@ class HelperFailures(examples.Examples):
         self.check_case = lambda example, source, case, **options: ran.append((case["label"], options))
         self.check_example("partial-line", steps=1)
         self.assertEqual(ran, [("unterminated", {"steps": 1}), ("cut-object", {"steps": 1})])
+
+
+class HandedOn(examples.Examples):
+    """What `check_example`, `check_case` and `check_step` hand to each call they make.
+
+    The calls are replaced by records that answer with chosen values, so no command runs and no file is
+    installed. A record binds a call to the real signature, so a row names a parameter, not a position.
+    """
+
+    def setUp(self):
+        require_examples(self)
+        super().setUp()
+        self.calls = {}
+
+    def record(self, scenario, owner, name, answer=lambda arguments: None, bind=True):
+        """Replace `owner.name` until the returned context ends, keeping what each call was handed.
+        With `bind` false the arguments are kept as given, under "args".
+        """
+        signature = inspect.signature(getattr(owner, name)) if bind else None
+        calls = self.calls.setdefault((scenario, name), [])
+
+        def recorded(*args, **kwargs):
+            if signature is None:
+                arguments = {"args": args}
+            else:
+                bound = signature.bind(*args, **kwargs)
+                bound.apply_defaults()
+                arguments = dict(bound.arguments)
+                arguments.update(arguments.pop("params", {}))
+            calls.append(arguments)
+            return answer(arguments)
+
+        return mock.patch.object(owner, name, recorded)
+
+    def run_check_example(self):
+        loaded = {"source": "the source", "cases": [{"label": "one"}, {"label": "two"}]}
+        with (
+            self.record("example", examples, "load", lambda _: loaded),
+            self.record("example", self, "subTest", lambda _: contextlib.nullcontext()),
+            self.record("example", self, "check_case"),
+        ):
+            self.check_example("the example", only="the only", steps="the steps", skip="the skip", model="the model")
+        return loaded["cases"]
+
+    def run_check_case(self):
+        """Two steps; the second fails, so that the message of the failure is made."""
+        made = self.work / "made"
+        made.mkdir()
+        steps = [{"label": "first"}, {"label": "second"}]
+
+        def check_step(arguments):
+            if len(self.calls["case", "check_step"]) == 2:
+                raise AssertionError("the step's own")
+
+        with (
+            self.record("case", examples.tempfile, "mkdtemp", lambda _: "the folder made"),
+            self.record("case", examples, "Path", lambda _: made, bind=False),
+            self.record("case", examples, "apply"),
+            self.record("case", examples, "restrict", lambda _: "restricted"),
+            self.record("case", self, "check_step", check_step),
+            self.record("case", self, "failureException", lambda a: AssertionError(*a["args"]), bind=False),
+        ):
+            try:
+                self.check_case(
+                    "the example", "the source", {"steps": steps}, only="the only", skip="the skip", model="the model"
+                )
+            except AssertionError:
+                pass
+        return made, steps
+
+    def run_check_step(self, scenario, step):
+        """One step. The tables read after the command differ from those read before it."""
+        result = types.SimpleNamespace(returncode="the code", stdout="the output", stderr="the errors")
+        stamps = iter(("stamp before", "stamp after"))
+        tables = iter(("tables before", "tables after"))
+        leaves_rows = examples.leaves_rows
+        with (
+            self.record(scenario, examples, "leaves_rows", lambda a: leaves_rows(a["step"])),
+            self.record(scenario, examples, "read_tables", lambda _: next(tables)),
+            self.record(scenario, examples.baseline, "stamp", lambda _: next(stamps)),
+            self.record(scenario, self, "ingest", lambda _: result),
+            self.record(scenario, examples, "run_faults", lambda _: "run faults"),
+            self.record(scenario, self, "fail_on"),
+            self.record(scenario, examples, "table_faults", lambda _: "table faults"),
+            self.record(scenario, examples, "Between", lambda _: "the window"),
+            self.record(scenario, self, "compare"),
+        ):
+            self.check_step("the source", step, "the root", "the db", "the skip", "the model")
+
+    def run_a_codex_example(self):
+        """All three levels as written; only what reaches the files and the command is replaced."""
+        step = {"label": "s", "operation": "install", "run": {"exit": 0}, "sessions": [], "turns": []}
+        loaded = {"source": "codex", "cases": [{"label": "c", "steps": [step]}]}
+        with (
+            self.record("codex", examples, "load", lambda _: loaded),
+            self.record("codex", examples, "apply"),
+            self.record("codex", self, "ingest", lambda _: types.SimpleNamespace(returncode=0, stdout="", stderr="")),
+            self.record("codex", examples, "run_faults", lambda _: []),
+            self.record("codex", self, "compare"),
+        ):
+            self.check_example("the example")
+
+    def test_each_call_is_handed_what_it_was_given(self):
+        cases = self.run_check_example()
+        made, steps = self.run_check_case()
+        accepted = {"operation": "append", "run": {"exit": 0}}
+        refused = {"operation": "replace", "run": {"exit": 1}}
+        self.run_check_step("accepted", accepted)
+        self.run_check_step("refused", refused)
+        self.run_a_codex_example()
+        twice = lambda value: [value, value]
+        rows = [
+            # scenario, call, parameter, the value at each call in order
+            ("example", "load", "example", ["the example"]),
+            ("example", "subTest", "example", twice("the example")),
+            ("example", "subTest", "case", ["one", "two"]),
+            ("example", "check_case", "example", twice("the example")),
+            ("example", "check_case", "source", twice("the source")),
+            ("example", "check_case", "case", cases),
+            ("example", "check_case", "only", twice("the only")),
+            ("example", "check_case", "steps", twice("the steps")),
+            ("example", "check_case", "skip", twice("the skip")),
+            ("example", "check_case", "model", twice("the model")),
+            ("case", "mkdtemp", "dir", [self.work]),
+            ("case", "Path", "args", [("the folder made",)]),
+            ("case", "apply", "example", twice("the example")),
+            ("case", "apply", "step", steps),
+            ("case", "apply", "root", twice(made / "root")),
+            ("case", "apply", "only", twice("the only")),
+            ("case", "restrict", "step", steps),
+            ("case", "restrict", "only", twice("the only")),
+            ("case", "check_step", "source", twice("the source")),
+            ("case", "check_step", "step", twice("restricted")),
+            ("case", "check_step", "root", twice(made / "root")),
+            ("case", "check_step", "db", twice(made / "tally.db")),
+            ("case", "check_step", "skip", twice("the skip")),
+            ("case", "check_step", "model", twice("the model")),
+            ("case", "failureException", "args", [("step 'second': the step's own",)]),
+            ("accepted", "leaves_rows", "step", [accepted]),
+            ("accepted", "ingest", "root", ["the root"]),
+            ("accepted", "ingest", "db", ["the db"]),
+            ("accepted", "ingest", "source", ["the source"]),
+            ("accepted", "run_faults", "run", [accepted["run"]]),
+            ("accepted", "run_faults", "returncode", ["the code"]),
+            ("accepted", "run_faults", "stdout", ["the output"]),
+            ("accepted", "run_faults", "stderr", ["the errors"]),
+            ("accepted", "fail_on", "heading", ["the command did not run as expected"]),
+            ("accepted", "fail_on", "found", ["run faults"]),
+            ("accepted", "Between", "first", ["stamp before"]),
+            ("accepted", "Between", "last", ["stamp after"]),
+            ("accepted", "compare", "source", ["the source"]),
+            ("accepted", "compare", "step", [accepted]),
+            ("accepted", "compare", "root", ["the root"]),
+            ("accepted", "compare", "db", ["the db"]),
+            ("accepted", "compare", "window", ["the window"]),
+            ("accepted", "compare", "skip", ["the skip"]),
+            ("accepted", "compare", "model", ["the model"]),
+            ("refused", "leaves_rows", "step", [refused]),
+            ("refused", "read_tables", "db", twice("the db")),
+            ("refused", "ingest", "root", ["the root"]),
+            ("refused", "ingest", "db", ["the db"]),
+            ("refused", "ingest", "source", ["the source"]),
+            ("refused", "run_faults", "run", [refused["run"]]),
+            ("refused", "run_faults", "returncode", ["the code"]),
+            ("refused", "run_faults", "stdout", ["the output"]),
+            ("refused", "run_faults", "stderr", ["the errors"]),
+            (
+                "refused",
+                "fail_on",
+                "heading",
+                ["the command did not run as expected", "this run must leave every row as it was"],
+            ),
+            ("refused", "fail_on", "found", ["run faults", "table faults"]),
+            ("refused", "table_faults", "expected", ["tables before"]),
+            ("refused", "table_faults", "actual", ["tables after"]),
+            ("refused", "table_faults", "skip", [()]),
+            ("codex", "ingest", "source", ["codex"]),
+            ("codex", "compare", "source", ["codex"]),
+        ]
+        for scenario, call, parameter, values in rows:
+            with self.subTest(scenario=scenario, call=call, parameter=parameter):
+                self.assertEqual([arguments.get(parameter) for arguments in self.calls[scenario, call]], values)
 
 
 def _sql(value):
