@@ -78,6 +78,10 @@ class Command(unittest.TestCase):
         path.write_bytes(data)
         return path
 
+    def baseline_bytes(self):
+        self.assertTrue(BASELINE.is_file(), f"{BASELINE.name} is missing")
+        return BASELINE.read_bytes()
+
     def run_cli(self, *arguments):
         env = environment.git_environment(os.environ, os.devnull)
         env["PYTHONPATH"] = str(ROOT)
@@ -107,7 +111,7 @@ class Command(unittest.TestCase):
     def plain(self):
         """A plain input is accepted, in folders of its own."""
         folder = Path(tempfile.mkdtemp(dir=self.work))
-        self.put("base.jsonl", BASELINE.read_bytes(), root=folder / "root")
+        self.put("base.jsonl", self.baseline_bytes(), root=folder / "root")
         self.accepted(self.ingest(root=folder / "root", db=folder / "tally.db"), 1, 1)
         return folder
 
@@ -137,12 +141,12 @@ class Command(unittest.TestCase):
 class Baseline(Command):
     def setUp(self):
         super().setUp()
-        self.source_file = self.put("base.jsonl", BASELINE.read_bytes())
+        self.source_file = self.put("base.jsonl", self.baseline_bytes())
 
     def test_the_fixture_is_the_specified_bytes(self):
         """Pins the fixture, which is new with these tests."""
         self.assertEqual(
-            hashlib.sha256(BASELINE.read_bytes()).hexdigest(),
+            hashlib.sha256(self.baseline_bytes()).hexdigest(),
             "231e39241af15fb31d912c101f09db7f318be616a57a42fb9715942ea75dd16c",
         )
 
@@ -457,7 +461,7 @@ class Refusals(Command):
 class Databases(Command):
     def setUp(self):
         super().setUp()
-        self.put("base.jsonl", BASELINE.read_bytes())
+        self.put("base.jsonl", self.baseline_bytes())
 
     def refused_and_unchanged(self, db):
         before = Path(db).read_bytes()
@@ -574,7 +578,7 @@ class Databases(Command):
 
 class Usage(Command):
     def test_each_usage_fault(self):
-        self.put("base.jsonl", BASELINE.read_bytes())
+        self.put("base.jsonl", self.baseline_bytes())
         self.accepted(self.ingest(), 1, 1)
         source, root, db = ("--source", "claude"), ("--root", str(self.root)), ("--db", str(self.work / "other.db"))
         for name, arguments in (

@@ -4,7 +4,7 @@ import importlib
 import importlib.util
 import unittest
 
-import test_tally_baseline as baseline
+from tests.by_value import test_tally_baseline as baseline
 
 
 class RollupsRefused(unittest.TestCase):

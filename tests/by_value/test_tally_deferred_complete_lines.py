@@ -2,7 +2,7 @@
 
 import unittest
 
-import test_tally_baseline as baseline
+from tests.by_value import test_tally_baseline as baseline
 
 
 class FinalFragmentRefused(baseline.Command):
