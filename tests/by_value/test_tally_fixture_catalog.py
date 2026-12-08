@@ -453,6 +453,7 @@ class HandedOn(examples.Examples):
 
     The calls are replaced by records that answer with chosen values, so no command runs and no file is
     installed. A record binds a call to the real signature, so a row names a parameter, not a position.
+    Pins unchanged behaviour of the helper.
     """
 
     def setUp(self):
@@ -517,16 +518,20 @@ class HandedOn(examples.Examples):
         return made, steps
 
     def run_check_step(self, scenario, step):
-        """One step. The tables read after the command differ from those read before it."""
+        """One step. The command changes what a read of the tables and a stamp answer from then on."""
         result = types.SimpleNamespace(returncode="the code", stdout="the output", stderr="the errors")
-        stamps = iter(("stamp before", "stamp after"))
-        tables = iter(("tables before", "tables after"))
+        when = ["before"]
+
+        def ingest(_):
+            when[0] = "after"
+            return result
+
         leaves_rows = examples.leaves_rows
         with (
             self.record(scenario, examples, "leaves_rows", lambda a: leaves_rows(a["step"])),
-            self.record(scenario, examples, "read_tables", lambda _: next(tables)),
-            self.record(scenario, examples.baseline, "stamp", lambda _: next(stamps)),
-            self.record(scenario, self, "ingest", lambda _: result),
+            self.record(scenario, examples, "read_tables", lambda _: f"tables {when[0]}"),
+            self.record(scenario, examples.baseline, "stamp", lambda _: f"stamp {when[0]}"),
+            self.record(scenario, self, "ingest", ingest),
             self.record(scenario, examples, "run_faults", lambda _: "run faults"),
             self.record(scenario, self, "fail_on"),
             self.record(scenario, examples, "table_faults", lambda _: "table faults"),
