@@ -30,6 +30,14 @@ SESSION_KEYS = {
     "next_offset", "context",
 }
 TURN_KEYS = {"session_key", "call_key", "source_turn_id", "timestamp", "model", "counts"}
+TEXT, OPTIONAL_TEXT, NUMBER = (str,), (str, type(None)), (int,)
+# The JSON type of each value but counts, which is five integers.
+TYPES = {
+    "label": TEXT, "from": TEXT, "refusal": TEXT, "session_key": TEXT, "call_key": TEXT, "file": TEXT,
+    "timestamp": TEXT, "parent_session_key": OPTIONAL_TEXT, "model": OPTIONAL_TEXT, "started_at": OPTIONAL_TEXT,
+    "ended_at": OPTIONAL_TEXT, "source_turn_id": OPTIONAL_TEXT, "context": (dict,), "call_count": NUMBER,
+    "next_offset": NUMBER, "exit": NUMBER, "files": NUMBER, "inserted_turns": NUMBER, "pending_files": NUMBER,
+}
 
 
 class Between(NamedTuple):
@@ -53,33 +61,53 @@ def layout_errors(expected):
         if set(case) != {"label", "steps"} or not case["steps"]:
             errors.append("a case holds exactly label and at least one step")
             continue
+        errors.extend(_type_errors({"label": case["label"]}))
         for number, step in enumerate(case["steps"]):
             where = f"{case['label']} step {number + 1}"
             errors.extend(f"{where}: {error}" for error in _step_errors(step, number))
     return errors
 
 
+def _type_errors(values):
+    """One line for each value that has the wrong JSON type for its name. A boolean is not a number."""
+    return [f"{name} has the wrong type" for name, value in values.items() if name in TYPES and type(value) not in TYPES[name]]
+
+
 def _step_errors(step, number):
+    """What is wrong with one step; `number` is its place in the case, from 0."""
     operation = step.get("operation")
     if operation not in OPERATIONS:
         return ["operation is not one of the five"]
     keys = {"label", "operation", "run", "sessions", "turns"} | (set() if operation == "none" else {"from"})
     if set(step) != keys:
         return [f"the keys are {sorted(keys)}"]
-    errors = []
+    errors = _type_errors(step)
     if (operation == "install") != (number == 0):
         errors.append("the first step, and only it, is an install")
     run = step["run"]
     wanted = {"exit", "files", "inserted_turns", "pending_files"} if run.get("exit") == 0 else {"exit", "refusal", "file"}
     if run.get("exit") not in (0, 1) or set(run) != wanted:
         errors.append("run holds exit 0 with three counts, or exit 1 with refusal and file")
+    else:
+        # In a refusal, "file" is the ordinal of the refused file, a number.
+        errors.extend(_type_errors({name: value for name, value in run.items() if name != "file" or run["exit"] == 0}))
+        if run["exit"] == 1 and type(run["file"]) is not int:
+            errors.append("file has the wrong type")
     for table, names in (("sessions", SESSION_KEYS), ("turns", TURN_KEYS)):
         for row in step[table]:
             if set(row) != names:
                 errors.append(f"a row of {table} holds exactly {sorted(names)}")
-            elif len(row["counts"]) != 5 or not all(type(count) is int for count in row["counts"]):
+                continue
+            errors.extend(_type_errors(row))
+            counts = row["counts"]
+            if len(counts) != len(COUNT_COLUMNS) or not all(type(count) is int for count in counts):
                 errors.append(f"counts in {table} are five integers")
     return errors
+
+
+def leaves_rows(step):
+    """Whether the step must leave both tables as they were: nothing changed on disk, or it is refused."""
+    return step["operation"] == "none" or step["run"]["exit"] != 0
 
 
 def fold(turns):
@@ -154,6 +182,7 @@ def expected_rows(source, step, facts, window, model=AS_WRITTEN):
 
 
 def _matches(column, expected, actual):
+    """Whether one stored value is what is expected; context_json is compared parsed."""
     if isinstance(expected, Between):
         return (
             isinstance(actual, str)
@@ -188,11 +217,12 @@ def mismatches(table, expected, actual, skip=()):
 
 
 def load(example):
+    """The parsed expected.json of an example."""
     path = DATA / example / "expected.json"
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def _files(folder):
+def snapshot_files(folder):
     """Each file of a snapshot folder with its path inside the folder; expected.json is not one."""
     for path in sorted(folder.rglob("*")):
         if path.is_file() and path != folder / "expected.json":
@@ -200,7 +230,8 @@ def _files(folder):
 
 
 def install(folder, root, only=None):
-    for path, name in _files(folder):
+    """Copy the snapshot's files under `root`, or only those named in `only`."""
+    for path, name in snapshot_files(folder):
         if only is None or name in only:
             (root / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(path, root / name)
@@ -208,7 +239,7 @@ def install(folder, root, only=None):
 
 def append(folder, root):
     """Add to each installed file the bytes past its present length. The same inode."""
-    for path, name in _files(folder):
+    for path, name in snapshot_files(folder):
         present, whole = (root / name).read_bytes(), path.read_bytes()
         if not whole.startswith(present):
             raise AssertionError(f"{name}: the installed bytes are not a prefix of the next snapshot")
@@ -218,7 +249,7 @@ def append(folder, root):
 
 def replace(folder, root):
     """A new inode with the old file's times. The old inode lives until the swap."""
-    for path, name in _files(folder):
+    for path, name in snapshot_files(folder):
         beside = (root / name).with_name(Path(name).name + ".new")
         beside.write_bytes(path.read_bytes())
         shutil.copystat(root / name, beside)
@@ -227,7 +258,7 @@ def replace(folder, root):
 
 def truncate(folder, root):
     """Cut each installed file to the snapshot's length. The same inode."""
-    for path, name in _files(folder):
+    for path, name in snapshot_files(folder):
         os.truncate(root / name, path.stat().st_size)
 
 
@@ -301,7 +332,7 @@ class Examples(baseline.Command):
         A refused run and a "none" step must leave every column as it was before the run.
         """
         run = step["run"]
-        unchanged = step["operation"] == "none" or run["exit"] != 0
+        unchanged = leaves_rows(step)
         before = read_tables(db) if unchanged else None
         first = baseline.stamp()
         result = self.ingest(root=root, db=db, source=source)
@@ -318,6 +349,7 @@ class Examples(baseline.Command):
             self.compare(source, step, root, db, Between(first, last), skip, model)
 
     def compare(self, source, step, root, db, window, skip=(), model=AS_WRITTEN):
+        """Fail unless both tables are the step's rows and the facts of the installed files."""
         facts = {row["file"]: file_facts(source, root / row["file"], row["next_offset"]) for row in step["sessions"]}
         sessions, turns = expected_rows(source, step, facts, window, model)
         got_sessions, got_turns = read_tables(db)

@@ -78,14 +78,14 @@ NO_FINAL_NEWLINE = {
 PARTIAL_OFFSET = 272
 
 
-def added_by_this_change(test):
+def require_examples(test):
     """Fails by assertion, not by error, where the examples are not there."""
     test.assertTrue((examples.DATA / "claude-blocks").is_dir(), "the worked examples are missing")
 
 
 class Bytes(unittest.TestCase):
     def setUp(self):
-        added_by_this_change(self)
+        require_examples(self)
 
     def test_the_folders_and_their_files(self):
         self.assertEqual(sorted(path.name for path in examples.DATA.iterdir()), sorted([*SOURCES, "templates"]))
@@ -124,7 +124,7 @@ class Bytes(unittest.TestCase):
 
 class Expectations(unittest.TestCase):
     def setUp(self):
-        added_by_this_change(self)
+        require_examples(self)
 
     def steps(self):
         """Every step of every example, with the one before it in the same case."""
@@ -161,9 +161,8 @@ class Expectations(unittest.TestCase):
                 installed = {}
             if "from" in step:
                 folder = examples.DATA / example / step["from"]
-                for path in folder.rglob("*"):
-                    if path.is_file() and path.name != "expected.json":
-                        installed[path.relative_to(folder).as_posix()] = path.read_bytes()
+                for path, name in examples.snapshot_files(folder):
+                    installed[name] = path.read_bytes()
             if step["run"]["exit"] != 0:
                 continue
             with self.subTest(example=example, case=case, step=step["label"]):
@@ -174,7 +173,7 @@ class Expectations(unittest.TestCase):
 
     def test_a_refused_or_unchanged_step_repeats_the_rows_before_it(self):
         for example, case, previous, step in self.steps():
-            if step["operation"] == "none" or step["run"]["exit"] != 0:
+            if examples.leaves_rows(step):
                 with self.subTest(example=example, case=case, step=step["label"]):
                     self.assertEqual((step["sessions"], step["turns"]), (previous["sessions"], previous["turns"]))
 
@@ -189,6 +188,10 @@ class Expectations(unittest.TestCase):
             ("a short run", lambda made: made["cases"][0]["steps"][0]["run"].pop("files")),
             ("a column missing", lambda made: made["cases"][0]["steps"][0]["turns"][0].pop("model")),
             ("four counts", lambda made: made["cases"][0]["steps"][0]["sessions"][0]["counts"].pop()),
+            ("a label that is a number", lambda made: made["cases"][0].update(label=1)),
+            ("a count of files in words", lambda made: made["cases"][0]["steps"][0]["run"].update(files="1")),
+            ("a context that is not an object", lambda made: made["cases"][0]["steps"][0]["sessions"][0].update(context="")),
+            ("a boolean offset", lambda made: made["cases"][0]["steps"][0]["sessions"][0].update(next_offset=True)),
         ):
             with self.subTest(name):
                 made = json.loads(json.dumps(good))
@@ -213,7 +216,7 @@ class FileOperations(unittest.TestCase):
     """The four operations, on files alone."""
 
     def setUp(self):
-        added_by_this_change(self)
+        require_examples(self)
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
@@ -268,10 +271,12 @@ class FileOperations(unittest.TestCase):
 
 
 class FinalBehaviour(examples.Examples):
-    """The examples whose behaviour no later task changes, run through the command."""
+    """The examples whose behaviour no later task changes, run through the command. These pin
+    unchanged behaviour of the command: only the examples and the helper are new.
+    """
 
     def setUp(self):
-        added_by_this_change(self)
+        require_examples(self)
         super().setUp()
 
     def test_one_call_and_an_unchanged_second_run(self):
@@ -318,7 +323,7 @@ class FinalBehaviour(examples.Examples):
 
 class Templates(unittest.TestCase):
     def setUp(self):
-        added_by_this_change(self)
+        require_examples(self)
 
     def test_each_template_is_ready_to_copy(self):
         for task in TASKS:
