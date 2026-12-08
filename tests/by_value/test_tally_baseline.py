@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import shutil
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -547,6 +548,71 @@ class Databases(Command):
                 self.refused(result, "INVALID_DATABASE", 0)
                 self.assertFalse(self.db.exists())
 
+    def theirs(self, name="other.db"):
+        """Another program's database."""
+        db = self.work / name
+        self.change(db, "CREATE TABLE theirs (x)")
+        return db
+
+    def test_a_missing_folder_before_two_dots_reaches_no_other_file(self):
+        self.stored()
+        other = self.theirs()
+        (self.work / "link.db").symlink_to(other)
+        (self.work / "plain.db").write_bytes(b"some other file\n" * 20)
+        before = {path: path.read_bytes() for path in (other, self.work / "plain.db")}
+        for name, db in (
+            ("another program's", f"{self.work}/nowhere/../other.db"),
+            ("a link", f"{self.work}/nowhere/../link.db"),
+            ("not a database", f"{self.work}/nowhere/../plain.db"),
+            ("a new name", f"{self.work}/nowhere/../tally.db"),
+            ("a file before the dots", f"{self.work}/made.db/../other.db"),
+            ("relative", "nowhere/../other.db"),
+        ):
+            with self.subTest(name):
+                result = self.run_cli("ingest", "--source", "claude", "--root", str(self.root), "--db", db)
+                self.refused(result, "INVALID_DATABASE", 0)
+                self.assertEqual({path: path.read_bytes() for path in before}, before)
+                self.assertFalse(self.db.exists())
+
+    def test_two_dots_after_a_linked_folder_name_the_file_the_system_names(self):
+        (self.work / "far" / "deep").mkdir(parents=True)
+        (self.work / "near").symlink_to(self.work / "far" / "deep", target_is_directory=True)
+        other = self.theirs("tally.db")
+        before = other.read_bytes()
+        self.accepted(self.ingest(db=f"{self.work}/near/../tally.db"), 1, 1)
+        self.assertEqual(self.query("SELECT call_count FROM sessions", self.work / "far" / "tally.db"), [(1,)])
+        self.assertEqual(other.read_bytes(), before)
+
+    def test_a_name_with_characters_a_uri_would_read_is_that_file(self):
+        for name in ("a?mode=ro.db", "b#c.db", "d%20e.db", "f g.db", ":memory:"):
+            with self.subTest(name):
+                self.accepted(self.ingest(db=f"./{name}"), 1, 1)
+                self.assertTrue((self.work / name).is_file())
+                self.accepted(self.ingest(db=name), 1, 0)
+
+    def test_a_version_that_only_the_log_holds_is_refused_and_the_file_left(self):
+        db = self.stored()
+        writer = (
+            "import os, signal, sqlite3, sys\n"
+            "c = sqlite3.connect(sys.argv[1], isolation_level=None)\n"
+            "c.execute('PRAGMA journal_mode = WAL')\n"
+            "c.execute('PRAGMA wal_autocheckpoint = 0')\n"
+            "c.execute('PRAGMA user_version = 2')\n"
+            "os.kill(os.getpid(), signal.SIGKILL)\n"
+        )
+        done = subprocess.run(
+            [sys.executable, "-c", writer, str(db)],
+            env=environment.git_environment(os.environ, os.devnull),
+            timeout=60,
+        )
+        self.assertEqual(done.returncode, -signal.SIGKILL)
+        log = db.with_name(db.name + "-wal")
+        self.assertEqual(db.read_bytes()[60:64], (1).to_bytes(4, "big"))  # the file alone looks current
+        before = (db.read_bytes(), log.read_bytes())
+        self.put("new.jsonl", line(record("new")))
+        self.refused(self.ingest(db=db), "INVALID_DATABASE", 0)
+        self.assertEqual((db.read_bytes(), log.read_bytes()), before)
+
     def test_a_database_left_with_a_journal_by_a_killed_writer_is_recovered(self):
         db = self.stored()
         writer = (
@@ -591,6 +657,7 @@ class Usage(Command):
             ("an unknown source", ("ingest", "--source", "other", *root, *db)),
             ("an unknown flag", ("ingest", *source, *root, *db, "--now", "2040")),
             ("no command", ()),
+            ("an abbreviation before the command", ("--he",)),
         ):
             with self.subTest(name):
                 result = self.run_cli(*arguments)

@@ -17,7 +17,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from tally.core.admission import admit_database, admit_schema, admit_source
-from tally.core.records import Create, Error, Reason, refusal_line
+from tally.core.records import Create, DatabaseFacts, Error, Reason, refusal_line
 from tally.shell import ingest, store
 
 
@@ -43,6 +43,14 @@ def _refuse(code: Reason, ordinal: int) -> int:
     return 1
 
 
+def _admit_opened(connection: sqlite3.Connection) -> Error | None:
+    """Before any write, judge an existing database again as SQLite reads it, then its tables."""
+    seen = admit_database(DatabaseFacts(True, False, False, store.header_as_opened(connection)))
+    if isinstance(seen, Error):
+        return seen
+    return admit_schema(store.tables(connection))
+
+
 def _ingest(source: str, root: str, db: str, now: str) -> int:
     """Admit the source, then the database, list the files, then store them one at a time."""
     ordinal = 0
@@ -51,20 +59,22 @@ def _ingest(source: str, root: str, db: str, now: str) -> int:
         if refused is not None:
             return _refuse(refused.code, ordinal)
         try:
-            plan = admit_database(ingest.database_facts(db, root))
+            target = ingest.database_path(db)
+            plan = admit_database(ingest.database_facts(target, root))
         except OSError:
             return _refuse("INVALID_DATABASE", ordinal)
         if isinstance(plan, Error):
             return _refuse(plan.code, ordinal)
         files = list(ingest.discover_files(Path(root), source))
-        connection = store.connect(Path(db), create=isinstance(plan, Create))
+        connection = store.connect(target, create=isinstance(plan, Create))
         try:
             if isinstance(plan, Create):
                 store.create_schema(connection)
             else:
-                refused = admit_schema(store.tables(connection))
+                refused = _admit_opened(connection)
                 if refused is not None:
                     return _refuse(refused.code, ordinal)
+            store.admitted(connection)
             inserted = pending = 0
             for ordinal, (path, layout) in enumerate(files, start=1):
                 result = ingest.ingest_file(connection, source, path, layout, now)

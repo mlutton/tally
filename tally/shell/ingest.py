@@ -66,7 +66,7 @@ def _unwrap(result):
     return result
 
 
-def _open_for_reading(path: Path) -> BinaryIO:
+def _open_for_reading(path: Path | str) -> BinaryIO:
     """Never follows a link at the last step, and never blocks on a pipe."""
     return os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb")
 
@@ -82,19 +82,30 @@ def root_facts(root: str) -> RootFacts:
     return RootFacts(stat.S_ISLNK(mode), stat.S_ISDIR(mode))
 
 
-def database_facts(db: str, root: str) -> DatabaseFacts:
-    """What is at the database path. The header is read as bytes, from a regular file only."""
-    if os.path.basename(db) in ("", ".", ".."):  # Path would drop a trailing slash and name another file
+def database_path(db: str) -> str:
+    """The one name of the database file, for every check on it and for the open.
+
+    The folder must exist as the system walks it, so `missing/..` and `file/..` fail here. Its links are
+    then resolved and the last part is left as written. A path that names no file raises `OSError`.
+    """
+    folder, name = os.path.split(db)
+    if name in ("", ".", ".."):
         raise FileNotFoundError("the database path names no file")
-    path = Path(db)
-    under_root = Path(os.path.realpath(path)).is_relative_to(os.path.realpath(root))
+    folder = folder or "."
+    os.stat(folder)
+    return os.path.join(os.path.realpath(folder, strict=True), name)
+
+
+def database_facts(target: str, root: str) -> DatabaseFacts:
+    """What is at `target`, from `database_path`. The header is read as bytes, from a regular file only."""
+    under_root = Path(target).is_relative_to(os.path.realpath(root))
     try:
-        mode = os.lstat(path).st_mode
+        mode = os.lstat(target).st_mode
     except FileNotFoundError:
         return DatabaseFacts(False, False, under_root, b"")
     header = b""
     if stat.S_ISREG(mode):
-        with _open_for_reading(path) as handle:
+        with _open_for_reading(target) as handle:
             header = handle.read(HEADER_BYTES)
     return DatabaseFacts(True, stat.S_ISLNK(mode), under_root, header)
 

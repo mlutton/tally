@@ -8,7 +8,7 @@ import sqlite3
 from collections.abc import Iterator
 from pathlib import Path
 
-from tally.core.admission import APPLICATION_ID, USER_VERSION, Tables
+from tally.core.admission import APPLICATION_ID, HEADER_BYTES, SQLITE_MAGIC, USER_VERSION, Tables
 from tally.core.records import UTC, Call, SavedProgress, Source, Summary
 
 _SCHEMA = (
@@ -65,12 +65,34 @@ _TURN_COLUMNS = (
 )
 
 
-def connect(path: Path, create: bool) -> sqlite3.Connection:
-    """A connection with no transaction of its own. Only `create` may make the file."""
+def connect(target: str, create: bool) -> sqlite3.Connection:
+    """A connection to the absolute path `target`, with no transaction of its own. Only `create` may make
+    the file. Closing it moves nothing from a write-ahead log into the file until `admitted` is called,
+    so a database that is refused is left as it was.
+    """
     mode = "rwc" if create else "rw"
-    connection = sqlite3.connect(f"{path.resolve().as_uri()}?mode={mode}", uri=True, isolation_level=None)
+    connection = sqlite3.connect(f"{Path(target).as_uri()}?mode={mode}", uri=True, isolation_level=None)
+    connection.setconfig(sqlite3.SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, True)
     connection.execute("PRAGMA foreign_keys = ON")
     return connection
+
+
+def admitted(connection: sqlite3.Connection) -> None:
+    """The database is ours to write: closing may tidy its log as usual."""
+    connection.setconfig(sqlite3.SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, False)
+
+
+def header_as_opened(connection: sqlite3.Connection) -> bytes:
+    """The header values as SQLite reads them, laid out as `admission.admit_database` takes them.
+
+    The file's own bytes can be behind what a log or journal beside it holds.
+    """
+    header = bytearray(HEADER_BYTES)
+    header[:16] = SQLITE_MAGIC
+    for offset, pragma in ((60, "user_version"), (68, "application_id")):
+        (value,) = connection.execute(f"PRAGMA {pragma}").fetchone()
+        header[offset : offset + 4] = value.to_bytes(4, "big", signed=True)
+    return bytes(header)
 
 
 def create_schema(connection: sqlite3.Connection) -> None:
