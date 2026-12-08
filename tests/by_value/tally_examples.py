@@ -182,14 +182,16 @@ def expected_rows(source, step, facts, window, model=AS_WRITTEN):
 
 
 def _matches(column, expected, actual):
-    """Whether one stored value is what is expected; context_json is compared parsed."""
+    """Whether one stored value is what is expected. An expected context_json written as an object is
+    compared parsed.
+    """
     if isinstance(expected, Between):
         return (
             isinstance(actual, str)
             and STAMP.fullmatch(actual) is not None
             and expected.first <= actual <= expected.last
         )
-    if column == "context_json":
+    if column == "context_json" and isinstance(expected, dict):
         try:
             actual = json.loads(actual)
         except (TypeError, ValueError):
@@ -213,19 +215,32 @@ def mismatches(table, expected, actual, skip=()):
     return found
 
 
-def rewritten(before, after):
-    """One line for each stored value that differs between two reads of both tables."""
+def table_faults(expected, actual, skip=()):
+    """The `mismatches` of both tables, each given as (sessions, turns). `skip` names session columns."""
+    return mismatches("sessions", expected[0], actual[0], skip) + mismatches("turns", expected[1], actual[1])
+
+
+def run_faults(run, returncode, stdout, stderr):
+    """One line for each way the command's exit and output differ from the step's `run`."""
     found = []
-    for table, old, new in zip(("sessions", "turns"), before, after, strict=True):
-        if len(old) != len(new):
-            found.append(f"{table}: {len(old)} rows before, now {len(new)}")
-            continue
-        for number, (was, now) in enumerate(zip(old, new, strict=True)):
-            found.extend(
-                f"{table} row {number + 1}: {column} was {was[column]!r}, now {now[column]!r}"
-                for column in was
-                if was[column] != now[column]
-            )
+    if returncode != run["exit"]:
+        found.append(f"exit {returncode}, expected {run['exit']}")
+    if run["exit"] == 0:
+        counts = {key: value for key, value in run.items() if key != "exit"}
+        try:
+            printed = json.loads(stdout)
+        except ValueError:
+            printed = None
+        if stderr:
+            found.append(f"standard error is not empty: {stderr}")
+        if printed != counts or stdout.count("\n") != 1:
+            found.append(f"standard output is {stdout!r}, expected one line of {json.dumps(counts)}")
+    else:
+        start = f"ingest refused: {run['refusal']} file={run['file']}: "
+        if stdout:
+            found.append(f"standard output is not empty: {stdout!r}")
+        if not stderr.startswith(start) or stderr.count("\n") != 1:
+            found.append(f"standard error is {stderr!r}, expected one line starting {start!r}")
     return found
 
 
@@ -356,24 +371,19 @@ class Examples(baseline.Command):
         first = baseline.stamp()
         result = self.ingest(root=root, db=db, source=source)
         last = baseline.stamp()
-        if run["exit"] == 0:
-            self.assertEqual((result.returncode, result.stderr), (0, ""))
-            self.assertEqual(result.stdout.count("\n"), 1, result.stdout)
-            self.assertEqual(json.loads(result.stdout), {key: value for key, value in run.items() if key != "exit"})
-        else:
-            self.refused(result, run["refusal"], run["file"])
+        self.fail_on("the command did not run as expected", run_faults(run, result.returncode, result.stdout, result.stderr))
         if unchanged:
-            found = rewritten(before, read_tables(db))
-            if found:
-                self.fail("this run must leave every row as it was:\n" + "\n".join(found))
+            self.fail_on("this run must leave every row as it was", table_faults(before, read_tables(db)))
         else:
             self.compare(source, step, root, db, Between(first, last), skip, model)
+
+    def fail_on(self, heading, found):
+        """Fail with every line of `found`, if it has any. Not assertEqual, which cuts a long difference."""
+        if found:
+            self.fail(heading + ":\n" + "\n".join(found))
 
     def compare(self, source, step, root, db, window, skip=(), model=AS_WRITTEN):
         """Fail unless both tables are the step's rows and the facts of the installed files."""
         facts = {row["file"]: file_facts(source, root / row["file"], row["next_offset"]) for row in step["sessions"]}
-        sessions, turns = expected_rows(source, step, facts, window, model)
-        got_sessions, got_turns = read_tables(db)
-        found = mismatches("sessions", sessions, got_sessions, skip) + mismatches("turns", turns, got_turns)
-        if found:  # fail, not assertEqual: a long difference would be cut short
-            self.fail("the stored rows are not the expected ones:\n" + "\n".join(found))
+        expected = expected_rows(source, step, facts, window, model)
+        self.fail_on("the stored rows are not the expected ones", table_faults(expected, read_tables(db), skip))

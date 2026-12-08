@@ -325,7 +325,9 @@ class FinalBehaviour(examples.Examples):
 
 
 class HelperFailures(examples.Examples):
-    """The helper's own checks, on the one-call example: they fail when they should, and say why."""
+    """The helper's checks through the command: each fails when it should, says why, and is handed the
+    caller's options.
+    """
 
     def setUp(self):
         require_examples(self)
@@ -342,7 +344,7 @@ class HelperFailures(examples.Examples):
             check(*arguments)
         except AssertionError as error:
             return str(error)
-        self.fail(f"{check.__name__} passed")
+        self.fail("the check passed")
 
     def compared(self):
         self.compare("claude", self.installed, self.root_used, self.db_used, self.window)
@@ -367,31 +369,41 @@ class HelperFailures(examples.Examples):
         for column in row:
             self.assertIn(f"sessions row 1: {column} is ", message)
 
-    def test_an_unchanged_step_that_rewrites_a_row_fails_and_names_the_column(self):
-        self.check_step("claude", self.again, self.root_used, self.db_used)
+    def after_the_command(self, *statements):
+        """Make the command also run `statements` on the database, as a wrong ingester might."""
         command = self.ingest
 
-        def rewriting(**arguments):
+        def changing(**arguments):
             result = command(**arguments)
-            self.change(self.db_used, "UPDATE turns SET model = 'other'")
+            self.change(arguments["db"], *statements)
             return result
 
-        self.ingest = rewriting
-        message = self.failure(self.check_step, "claude", self.again, self.root_used, self.db_used)
-        self.assertIn("turns row 1: model was 'demo-c', now 'other'", message)
+        self.ingest = changing
 
-    def test_two_reads_are_compared_value_by_value(self):
-        stored = examples.read_tables(self.db_used)
-        for table in ("sessions", "turns"):
-            with self.subTest(table):
-                before = examples.read_tables(self.db_used)
-                changed = tuple([row | {"model": "other"} for row in rows] for rows in before)
-                made = {"sessions": (changed[0], before[1]), "turns": (before[0], changed[1])}[table]
-                self.assertEqual(
-                    examples.rewritten(before, made), [f"{table} row 1: model was 'demo-c', now 'other'"]
-                )
-        self.assertEqual(examples.rewritten(stored, stored), [])
-        self.assertEqual(examples.rewritten(stored, (stored[0], [])), ["turns: 1 rows before, now 0"])
+    def test_an_unchanged_step_that_rewrites_a_row_fails_and_names_the_column(self):
+        self.check_step("claude", self.again, self.root_used, self.db_used)
+        self.after_the_command("UPDATE turns SET model = 'other'")
+        message = self.failure(self.check_step, "claude", self.again, self.root_used, self.db_used)
+        self.assertIn("turns row 1: model is 'other', expected 'demo-c'", message)
+
+    def test_an_accepted_step_that_stores_a_wrong_row_fails(self):
+        self.after_the_command("UPDATE turns SET output_tokens = 9")
+        message = self.failure(self.check_case, "baseline-single", "claude", self.case)
+        self.assertIn("turns row 1: output_tokens is 9, expected 3", message)
+
+    def test_a_step_that_should_be_refused_and_is_accepted_fails(self):
+        refused = self.again | {"run": {"exit": 1, "refusal": "CHANGED_FILE", "file": 1}}
+        message = self.failure(self.check_step, "claude", refused, self.root_used, self.db_used)
+        self.assertIn("exit 0, expected 1", message)
+
+    def test_the_options_reach_the_step(self):
+        message = self.failure(lambda: self.check_case("baseline-single", "claude", self.case, model="other"))
+        self.assertIn("expected 'other'", message)
+        wrong = json.loads(json.dumps(self.case))
+        wrong["steps"][0]["sessions"][0]["parent_session_key"] = "session:other"
+        self.failure(self.check_case, "baseline-single", "claude", wrong)
+        self.check_case("baseline-single", "claude", wrong, skip=("parent_session_key",))
+        self.check_case("baseline-single", "claude", self.case, steps=1, only=["project/none.jsonl"])
 
     def test_a_failed_case_names_its_step(self):
         wrong = json.loads(json.dumps(self.case))
@@ -406,29 +418,80 @@ class HelperFailures(examples.Examples):
         self.check_example("partial-line")
         self.assertEqual(ran, ["unterminated", "cut-object"])
 
-    def test_the_comparison_reports_differences_a_changed_value_does_not_show(self):
-        row = {"call_key": "m1", "input_tokens": 1}
-        window = examples.Between("2040-01-01T00:00:01.000Z", "2040-01-01T00:00:02.000Z")
-        timed = {"ingested_at": window}
-        self.assertEqual(examples.mismatches("turns", [row, row], [row, row]), [])
-        self.assertEqual(examples.mismatches("sessions", [timed], [{"ingested_at": window.last}]), [])
-        for name, wanted, got in (
-            ("an added column", [row], [row | {"extra": 1}]),
-            ("the second row", [row, row], [row, row | {"input_tokens": 2}]),
-            ("a row too many", [row], [row, row]),
-            ("a boolean for a number", [row], [row | {"input_tokens": True}]),
-            ("a time after the window", [timed], [{"ingested_at": "2040-01-01T00:00:03.000Z"}]),
-            ("a time without milliseconds", [timed], [{"ingested_at": "2040-01-01T00:00:01Z"}]),
-        ):
-            with self.subTest(name):
-                self.assertNotEqual(examples.mismatches("turns", wanted, got), [])
-
 
 def _sql(value):
     """A stored value written as an SQL literal."""
     if value is None:
         return "NULL"
     return str(value) if isinstance(value, int) else "'" + value.replace("'", "''") + "'"
+
+
+class Judging(unittest.TestCase):
+    """The two judgements a step makes, by value: each way of being wrong gives a line."""
+
+    def setUp(self):
+        require_examples(self)
+
+    def test_each_wrong_exit_or_output(self):
+        accepted = {"exit": 0, "files": 1, "inserted_turns": 1, "pending_files": 0}
+        printed = '{"files": 1, "inserted_turns": 1, "pending_files": 0}\n'
+        refused = {"exit": 1, "refusal": "CHANGED_FILE", "file": 1}
+        line = "ingest refused: CHANGED_FILE file=1: a fix.\n"
+        self.assertEqual(examples.run_faults(accepted, 0, printed, ""), [])
+        self.assertEqual(examples.run_faults(refused, 1, "", line), [])
+        for name, run, returncode, stdout, stderr in (
+            ("accepted, wrong exit", accepted, 1, printed, ""),
+            ("accepted, something on standard error", accepted, 0, printed, "warning\n"),
+            ("accepted, other counts", accepted, 0, printed.replace('"files": 1', '"files": 2'), ""),
+            ("accepted, not JSON", accepted, 0, "done\n", ""),
+            ("accepted, no newline", accepted, 0, printed.rstrip(), ""),
+            ("refused, wrong exit", refused, 2, "", line),
+            ("refused, something on standard output", refused, 1, printed, line),
+            ("refused, another word", refused, 1, "", line.replace("CHANGED_FILE", "CONFLICT")),
+            ("refused, another file", refused, 1, "", line.replace("file=1", "file=2")),
+            ("refused, a second line", refused, 1, "", line + "more\n"),
+        ):
+            with self.subTest(name):
+                self.assertEqual(len(examples.run_faults(run, returncode, stdout, stderr)), 1)
+
+    def test_each_way_two_sets_of_rows_differ(self):
+        session = {"session_key": "s", "model": "demo-c", "context_json": "{}"}
+        turn = {"call_key": "m1", "input_tokens": 1}
+        tables = ([session], [turn, turn])
+        self.assertEqual(examples.table_faults(tables, tables), [])
+        for name, got in (
+            ("a session value", ([session | {"model": None}], [turn, turn])),
+            ("a stored context rewritten", ([session | {"context_json": "{ }"}], [turn, turn])),
+            ("the second turn", ([session], [turn, turn | {"input_tokens": 2}])),
+            ("a boolean for a number", ([session], [turn, turn | {"input_tokens": True}])),
+            ("an added column", ([session], [turn, turn | {"extra": None}])),
+            ("a dropped column", ([session], [turn, {"call_key": "m1"}])),
+            ("a turn too few", ([session], [turn])),
+            ("a session too many", ([session, session], [turn, turn])),
+        ):
+            with self.subTest(name):
+                self.assertEqual(len(examples.table_faults(tables, got)), 1)
+        changed = ([session | {"model": None}], [turn, turn])
+        self.assertEqual(examples.table_faults(tables, changed, skip=("model",)), [])
+        self.assertEqual(len(examples.table_faults(tables, ([session], [turn, turn | {"call_key": "x"}]), skip=("call_key",))), 1)
+
+    def test_a_time_is_judged_by_its_window_and_form(self):
+        window = examples.Between("2040-01-01T00:00:01.000Z", "2040-01-01T00:00:02.000Z")
+        expected = [{"ingested_at": window}]
+        self.assertEqual(examples.mismatches("sessions", expected, [{"ingested_at": window.last}]), [])
+        for name, value in (
+            ("before", "2040-01-01T00:00:00.999Z"),
+            ("after", "2040-01-01T00:00:02.001Z"),
+            ("without milliseconds", "2040-01-01T00:00:01Z"),
+            ("not text", None),
+        ):
+            with self.subTest(name):
+                self.assertEqual(len(examples.mismatches("sessions", expected, [{"ingested_at": value}])), 1)
+
+    def test_a_refused_or_none_step_leaves_the_rows(self):
+        for operation, code, leaves in (("none", 0, True), ("replace", 1, True), ("append", 0, False)):
+            with self.subTest(operation=operation, code=code):
+                self.assertIs(examples.leaves_rows({"operation": operation, "run": {"exit": code}}), leaves)
 
 
 class Templates(unittest.TestCase):
