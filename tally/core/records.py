@@ -232,8 +232,8 @@ def normalize_timestamp(value: Json) -> UTC | Error:
 
 
 def is_synthetic(model: Json) -> bool:
-    """Not yet implemented: no frame path calls it. `project_record` refuses the sentinel itself."""
-    return False
+    """Whether the value is exactly the synthetic sentinel; False for every other value."""
+    return model == SYNTHETIC_MODEL
 
 
 def is_claude_rollup(record: JsonObject) -> bool:
@@ -336,8 +336,8 @@ def project_record(
     message = record.get("message")
     if not isinstance(message, dict):
         return Error("INVALID_LINE")
-    if message.get("model") == SYNTHETIC_MODEL:
-        return Error("INVALID_LINE")  # skipping synthetic records is not handled yet
+    if is_synthetic(message.get("model")):
+        return Ignore()  # synthetic records are skipped before their usage is read
     if "usage" not in message:
         return _identify(record)
     return _claude_call(record, message)
