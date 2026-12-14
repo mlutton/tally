@@ -71,7 +71,7 @@ The word for each refusal. Exit 1 prints one of them.
 | Condition | Word |
 |---|---|
 | not UTF-8; not JSON; duplicate key; nonstandard constant; top level not an object; nesting too deep; a number Python refuses to read | `INVALID_LINE` |
-| each deferred record shape; `<synthetic>`; a final fragment | `INVALID_LINE` |
+| each deferred record shape; a final fragment | `INVALID_LINE` |
 | on a call: `message.id`, `message.model` or `timestamp` missing or invalid | `INVALID_LINE` |
 | `sessionId` invalid, missing on a call, or unlike the file stem; invalid `agentId` or `isSidechain`; `agentId` or `isSidechain` true on a call in a main file; a second file claiming a stored session key | `INVALID_IDENTITY` |
 | `usage` not an object; input or output count missing; a count negative, not an integer, a boolean or above 9223372036854775807; `output_tokens_details` not an object; reasoning above output; a session sum above that integer | `INVALID_USAGE` |
@@ -84,7 +84,7 @@ The word for each refusal. Exit 1 prints one of them.
 
 ## Frame behaviour
 
-What each core function does in the first, frame stage. A decision a frame path acts on is implemented; one that no frame path calls is a stub. `is_synthetic` is the exception: it is left for a later task.
+What each core function does in the first, frame stage. A decision a frame path acts on is implemented; one that no frame path calls is a stub. The sections of this document that describe more than this table does are what later tasks build. Until then the frame reads main Claude files only, ingests no Codex file, refuses roll-up and lineage records, and refuses a file that grew.
 
 | Function | In the frame |
 |---|---|
@@ -92,7 +92,7 @@ What each core function does in the first, frame stage. A decision a frame path 
 | `project_record` | the order below |
 | `is_claude_rollup` | complete: `type` is `attachment` or `cost-state`; or `user` with the key `toolUseResult` |
 | `is_claude_lineage` | complete: `type` is `derived-from`; or `system` with `subtype` `compact_boundary`; or `user` with `isCompactSummary` true |
-| `is_synthetic` | stub, returns False; `project_record` refuses the sentinel in its own named branch |
+| `is_synthetic` | complete: True only when the value equals `<synthetic>` exactly; False for every other value, a non-string included. `project_record` returns `Ignore` for an assistant record whose `message.model` it matches |
 | `project_agent_invocations` | stub, returns `()` |
 | `accept_call` | `existing` None: `Insert`; otherwise `Conflict("CONFLICT")` |
 | `add_counts`, `new_summary`, `update_summary`, `stored_model` | complete, mixed and unresolved included |
@@ -108,11 +108,11 @@ What each core function does in the first, frame stage. A decision a frame path 
 2. rollup or lineage record: `INVALID_LINE`;
 3. `type` not `assistant`: identify;
 4. `message` not an object: `INVALID_LINE`;
-5. `message.model` is `<synthetic>`: `INVALID_LINE`, with or without usage;
+5. `message.model` is `<synthetic>`: `Ignore`, with or without usage, before its `usage`, `sessionId`, `agentId` or `isSidechain` is read;
 6. no `usage` key: identify;
 7. a call, checked in this order: `sessionId`, `agentId`, `isSidechain` (`INVALID_IDENTITY`); `message.id`, `message.model`, `timestamp` (`INVALID_LINE`); `usage` (`INVALID_USAGE`).
 
-Identify: `sessionId` absent or null: `Ignore`; present and invalid: `INVALID_IDENTITY`; valid: `Session(sessionId, None)`, unless `agentId` or `isSidechain` is invalid, which is `INVALID_IDENTITY` as on a call. So a Claude file with no calls still gets its session row. A null `agentId` counts as absent; a non-boolean `isSidechain` is invalid; an absent one is False.
+Identify: `sessionId` absent or null: `Ignore`; present and invalid: `INVALID_IDENTITY`; valid: `Session(sessionId, None)`, unless `agentId` or `isSidechain` is invalid, which is `INVALID_IDENTITY` as on a call. So a Claude file with no calls still gets its session row, unless it holds only synthetic records: a synthetic record (step 5) is ignored before its `sessionId` or any agent fact is read, so it identifies no session, and a file whose only records are synthetic gets no session row. A null `agentId` counts as absent; a non-boolean `isSidechain` is invalid; an absent one is False.
 
 Values: a native id or model is a string that encodes as UTF-8 (a lone surrogate does not), is not blank, has no character below U+0020 or from U+007F to U+009F, and is at most 256 UTF-8 bytes. A model of `<mixed>` is refused. An absent cache or reasoning count is 0; an absent `output_tokens_details` is allowed.
 
