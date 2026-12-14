@@ -1,8 +1,4 @@
-"""A `<synthetic>` record is skipped, whatever its usage says.
-
-Copy this file to tests/by_value/test_tally_skip_synthetic.py. Copy it; do not move it.
-This task deletes tests/by_value/test_tally_deferred_skip_synthetic.py.
-"""
+"""A `<synthetic>` record is skipped, whatever its usage says."""
 
 import unittest
 
