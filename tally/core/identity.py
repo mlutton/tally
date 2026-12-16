@@ -21,6 +21,7 @@ def session_identity(source: Source, layout: Layout, facts: IdentityFacts) -> Se
         if layout.kind != "codex_rollout" or facts.agent_id is not None or facts.is_sidechain:
             return Error("INVALID_IDENTITY")
         thread = facts.thread_id if facts.thread_id is not None else facts.native_id
+        # The parent key stays None: parent storage is not asked for here, so the read parent is dropped.
         return SessionIdentity(f"thread:{_escape(thread)}", None)
     if source != "claude" or layout.kind != "claude_main":
         return Error("INVALID_IDENTITY")

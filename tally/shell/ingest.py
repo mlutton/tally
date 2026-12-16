@@ -135,29 +135,35 @@ def discover_files(root: Path, source: Source) -> Iterator[tuple[Path, Layout]]:
         yield path, Layout("claude_main", path.name.removesuffix(".jsonl"), None, None)
 
 
+def _is_date_part(name: str, digits: int) -> bool:
+    """A date folder name: the right count of ASCII digits, like the `2040`, `01` and `01` of `YYYY/MM/DD`."""
+    return len(name) == digits and all("0" <= char <= "9" for char in name)
+
+
+def _rollout_files(path: Path, dates: int) -> Iterator[Path]:
+    """The regular `rollout-*.jsonl` files under `path`, `dates` date folders deep: a four-digit year,
+    then two-digit month and day. A folder that is not a real folder, or whose name is not the date
+    part its level wants, ends its level.
+    """
+    if dates == 0:
+        with os.scandir(path) as rollouts:
+            for rollout in rollouts:
+                if (
+                    rollout.name.startswith("rollout-")
+                    and rollout.name.endswith(".jsonl")
+                    and rollout.is_file(follow_symlinks=False)
+                ):
+                    yield Path(rollout.path)
+        return
+    with os.scandir(path) as folders:
+        for folder in folders:
+            if folder.is_dir(follow_symlinks=False) and _is_date_part(folder.name, 4 if dates == 3 else 2):
+                yield from _rollout_files(Path(folder.path), dates - 1)
+
+
 def _codex_rollouts(root: Path) -> Iterator[tuple[Path, Layout]]:
     """The Codex files `<root>/YYYY/MM/DD/rollout-*.jsonl`, gathered the same way as the Claude files."""
-    found = []
-    with os.scandir(root) as years:
-        for year in years:
-            if not year.is_dir(follow_symlinks=False):
-                continue
-            with os.scandir(year.path) as months:
-                for month in months:
-                    if not month.is_dir(follow_symlinks=False):
-                        continue
-                    with os.scandir(month.path) as days:
-                        for day in days:
-                            if not day.is_dir(follow_symlinks=False):
-                                continue
-                            with os.scandir(day.path) as rollouts:
-                                for rollout in rollouts:
-                                    if (
-                                        rollout.name.startswith("rollout-")
-                                        and rollout.name.endswith(".jsonl")
-                                        and rollout.is_file(follow_symlinks=False)
-                                    ):
-                                        found.append(Path(rollout.path))
+    found = list(_rollout_files(root, 3))
     found.sort(key=lambda path: os.fsencode(path.relative_to(root)))
     for path in found:
         yield path, Layout("codex_rollout", path.name.removesuffix(".jsonl"), None, None)
@@ -259,6 +265,9 @@ def _read_file(
         projected = _unwrap(project_record(source, _unwrap(decode_line(line))))
         if isinstance(projected, Ignore):
             continue
+        if isinstance(projected, CodexCall) and session is None:
+            # A usage record before the session header, or a file that ends with none, has no header to key by.
+            raise Refused("INVALID_IDENTITY")
         if not isinstance(projected, (Session, ClaudeCall, CodexCall)):
             raise Refused("INVALID_LINE")  # no other kind of record is handled yet
         identity = _unwrap(session_identity(source, layout, _identity_facts(projected)))
