@@ -15,13 +15,14 @@ from typing import BinaryIO, NamedTuple
 
 from tally.core.admission import HEADER_BYTES
 from tally.core.counts import accept_call, new_summary, stored_model, update_summary
-from tally.core.identity import claim_session, session_identity
+from tally.core.identity import agree_session, claim_session, session_identity
 from tally.core.progress import MAX_LINE_BYTES, line_limit, line_progress, plan_read
 from tally.core.records import (
     UTC,
     Call,
     ChangedFile,
     ClaudeCall,
+    CodexCall,
     Conflict,
     Continue,
     DatabaseFacts,
@@ -111,12 +112,15 @@ def database_facts(target: str, root: str) -> DatabaseFacts:
 
 
 def discover_files(root: Path, source: Source) -> Iterator[tuple[Path, Layout]]:
-    """The main Claude files, `<root>/<project>/*.jsonl`, in the byte order of their relative paths.
+    """The eligible source files, in the byte order of their relative paths.
 
-    Links and anything that is not a regular file are skipped. Every folder is listed before the first
-    result, so a folder that cannot be listed stops the command before any file is read. The command
-    admits no other source.
+    Claude: `<root>/<project>/*.jsonl`. Codex: `<root>/YYYY/MM/DD/rollout-*.jsonl`. Links and anything
+    that is not a regular file are skipped. Every folder is listed before the first result, so a folder
+    that cannot be listed stops the command before any file is read.
     """
+    if source == "codex":
+        yield from _codex_rollouts(root)
+        return
     found = []
     with os.scandir(root) as projects:
         for project in projects:
@@ -129,6 +133,34 @@ def discover_files(root: Path, source: Source) -> Iterator[tuple[Path, Layout]]:
     found.sort(key=lambda path: os.fsencode(path.relative_to(root)))
     for path in found:
         yield path, Layout("claude_main", path.name.removesuffix(".jsonl"), None, None)
+
+
+def _codex_rollouts(root: Path) -> Iterator[tuple[Path, Layout]]:
+    """The Codex files `<root>/YYYY/MM/DD/rollout-*.jsonl`, gathered the same way as the Claude files."""
+    found = []
+    with os.scandir(root) as years:
+        for year in years:
+            if not year.is_dir(follow_symlinks=False):
+                continue
+            with os.scandir(year.path) as months:
+                for month in months:
+                    if not month.is_dir(follow_symlinks=False):
+                        continue
+                    with os.scandir(month.path) as days:
+                        for day in days:
+                            if not day.is_dir(follow_symlinks=False):
+                                continue
+                            with os.scandir(day.path) as rollouts:
+                                for rollout in rollouts:
+                                    if (
+                                        rollout.name.startswith("rollout-")
+                                        and rollout.name.endswith(".jsonl")
+                                        and rollout.is_file(follow_symlinks=False)
+                                    ):
+                                        found.append(Path(rollout.path))
+    found.sort(key=lambda path: os.fsencode(path.relative_to(root)))
+    for path in found:
+        yield path, Layout("codex_rollout", path.name.removesuffix(".jsonl"), None, None)
 
 
 def read_claude_parent(source_file: Path, layout: Layout) -> str | None:
@@ -182,9 +214,12 @@ def _load_summary(store: sqlite3.Connection, source: Source, session_key: str) -
     return summary
 
 
-def _identity_facts(projected: Session | ClaudeCall) -> IdentityFacts:
+def _identity_facts(projected: Session | ClaudeCall | CodexCall) -> IdentityFacts:
     if isinstance(projected, Session):
         return IdentityFacts(projected.native_id, projected.parent_thread_id, None, False, None)
+    if isinstance(projected, CodexCall):
+        codex_call: Call = projected.call
+        return IdentityFacts(codex_call.session_native_id, None, None, False, codex_call.thread_id)
     call: Call = projected.call
     return IdentityFacts(call.session_native_id, None, projected.agent_id, projected.is_sidechain, call.thread_id)
 
@@ -224,13 +259,14 @@ def _read_file(
         projected = _unwrap(project_record(source, _unwrap(decode_line(line))))
         if isinstance(projected, Ignore):
             continue
-        if not isinstance(projected, (Session, ClaudeCall)):
+        if not isinstance(projected, (Session, ClaudeCall, CodexCall)):
             raise Refused("INVALID_LINE")  # no other kind of record is handled yet
         identity = _unwrap(session_identity(source, layout, _identity_facts(projected)))
+        _unwrap(agree_session(None if session is None else session.key, identity))
         if session is None:
             _unwrap(claim_session(sql.session_file_key(store, source, identity.key), file_key))
             session = _Session(identity.key, identity.parent_key, _load_summary(store, source, identity.key))
-        if isinstance(projected, ClaudeCall):
+        if isinstance(projected, (ClaudeCall, CodexCall)):
             call = projected.call
             action = _unwrap(accept_call(call, sql.find_call(store, source, session.key, call)))
             if isinstance(action, Insert):
@@ -239,7 +275,7 @@ def _read_file(
                 inserted += 1
 
     if session is not None:
-        parent_key = read_claude_parent(path, layout)
+        parent_key = read_claude_parent(path, layout) if source == "claude" else None
         sql.write_session(
             store,
             source,

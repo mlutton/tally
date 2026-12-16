@@ -321,10 +321,73 @@ def _claude_call(record: JsonObject, message: JsonObject) -> ClaudeCall | Error:
     return ClaudeCall(call, record.get("agentId"), record.get("isSidechain", False))
 
 
+def _codex_counts(usage: Json) -> Counts | Error:
+    if not isinstance(usage, dict) or "input_tokens" not in usage or "output_tokens" not in usage:
+        return Error("INVALID_USAGE")
+    counts = (
+        usage["input_tokens"],
+        usage.get("cached_input_tokens", 0),
+        usage.get("cache_write_input_tokens", 0),
+        usage["output_tokens"],
+        usage.get("reasoning_output_tokens", 0),
+    )
+    if not all(_valid_count(count) for count in counts):
+        return Error("INVALID_USAGE")
+    if counts[1] > counts[0] or counts[4] > counts[3]:
+        return Error("INVALID_USAGE")
+    total = usage.get("total_tokens")
+    if total is not None and (not _valid_count(total) or total != counts[0] + counts[3]):
+        return Error("INVALID_USAGE")
+    return counts
+
+
+def _codex_session(record: JsonObject) -> Session | Error:
+    """The session header of a Codex file: its thread key and, when present, its parent."""
+    payload = record.get("payload")
+    if not isinstance(payload, dict):
+        return Error("INVALID_LINE")
+    thread = payload.get("id")
+    parent = payload.get("parent_thread_id")
+    if not _valid_text(thread) or (parent is not None and not _valid_text(parent)):
+        return Error("INVALID_IDENTITY")
+    return Session(thread, parent)
+
+
+def _codex_call(record: JsonObject) -> CodexCall | Error:
+    payload = record.get("payload")
+    if not isinstance(payload, dict):
+        return Error("INVALID_LINE")
+    thread = payload.get("thread_id")
+    session_id = payload.get("session_id")
+    if not _valid_text(thread) or not _valid_text(session_id):
+        return Error("INVALID_IDENTITY")
+    key = payload.get("response_id")
+    turn = payload.get("turn_id")
+    timestamp = normalize_timestamp(record.get("timestamp"))
+    if not _valid_text(key) or (turn is not None and not _valid_text(turn)) or isinstance(timestamp, Error):
+        return Error("INVALID_LINE")
+    counts = _codex_counts(payload.get("usage"))
+    if isinstance(counts, Error):
+        return counts
+    return CodexCall(Call(key, turn, timestamp, None, counts, session_id, thread))
+
+
+def _project_codex(record: JsonObject) -> Ignore | Session | CodexCall | Error:
+    """Codex records: the session header, one usage record per response, and records that add nothing."""
+    kind = record.get("type")
+    if kind == "session_meta":
+        return _codex_session(record)
+    if kind == "token_usage_record":
+        return _codex_call(record)
+    return Ignore()  # turn_context, token_count events and unknown types add nothing here
+
+
 def project_record(
     source: Source, record: JsonObject
 ) -> Ignore | Session | ClaudeCall | CodexContext | CodexCall | Error:
     """What one decoded record says. The first matching rule wins (docs/spec.md, "Frame behaviour")."""
+    if source == "codex":
+        return _project_codex(record)
     if source != "claude":
         return Error("INVALID_SOURCE")
     if is_claude_rollup(record):
