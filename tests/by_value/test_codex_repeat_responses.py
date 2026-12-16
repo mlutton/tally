@@ -4,8 +4,8 @@ The decision is the same on every invocation, because it is made on the stored c
 core-level tests below stand in for a repeat that arrives in a later run, which the append-progress
 work has not made possible through the command yet.
 
-This change deletes tests/by_value/test_tally_deferred_duplicate_blocks.py, which pinned the
-conflict-every-repeat behaviour these tests replace.
+The equal-repeat skip is Codex-only. A Claude equal repeat is still a conflict, pinned by
+tests/by_value/test_tally_deferred_duplicate_blocks.py, which a later task owns.
 """
 
 import importlib
@@ -87,15 +87,22 @@ class RepeatDecision(unittest.TestCase):
         counts = importlib.import_module("tally.core.counts")
         call = records.Call("r1", "t1", "2040-01-01T00:00:03.000Z", None, (10, 3, 0, 4, 2), "delta", "delta")
         repeat = call._replace(timestamp="2040-01-01T00:00:09.000Z")  # a later time is not a fact
-        self.assertIsInstance(counts.accept_call(repeat, call), records.Skip)
+        self.assertIsInstance(counts.accept_call(repeat, call, "codex"), records.Skip)
 
-    def test_a_stored_call_with_other_counts_is_a_conflict(self):
+    def test_a_stored_call_with_any_other_fact_is_a_conflict(self):
         records = importlib.import_module("tally.core.records")
         counts = importlib.import_module("tally.core.counts")
         call = records.Call("r1", "t1", "2040-01-01T00:00:03.000Z", None, (10, 3, 0, 4, 2), "delta", "delta")
-        for changed in (call._replace(counts=(9, 3, 0, 4, 2)), call._replace(source_turn_id="t2")):
+        changed_calls = (
+            call._replace(counts=(9, 3, 0, 4, 2)),
+            call._replace(source_turn_id="t2"),
+            call._replace(session_native_id="other"),
+            call._replace(thread_id="other"),
+            call._replace(model="demo-x"),
+        )
+        for changed in changed_calls:
             with self.subTest(changed=changed):
-                result = counts.accept_call(changed, call)
+                result = counts.accept_call(changed, call, "codex")
                 self.assertIsInstance(result, records.Conflict)
                 self.assertEqual(result.code, "CONFLICT")
 

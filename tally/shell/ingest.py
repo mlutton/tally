@@ -277,7 +277,7 @@ def _read_file(
             session = _Session(identity.key, identity.parent_key, _load_summary(store, source, identity.key))
         if isinstance(projected, (ClaudeCall, CodexCall)):
             call = projected.call
-            action = _unwrap(accept_call(call, sql.find_call(store, source, session.key, call)))
+            action = _unwrap(accept_call(call, sql.find_call(store, source, session.key, call), source))
             if isinstance(action, Insert):
                 session = session._replace(summary=_unwrap(update_summary(session.summary, call)))
                 sql.insert_call(store, source, session.key, call)
