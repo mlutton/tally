@@ -15,13 +15,14 @@ from typing import BinaryIO, NamedTuple
 
 from tally.core.admission import HEADER_BYTES
 from tally.core.counts import accept_call, new_summary, stored_model, update_summary
-from tally.core.identity import claim_session, session_identity
+from tally.core.identity import agree_session, claim_session, session_identity
 from tally.core.progress import MAX_LINE_BYTES, line_limit, line_progress, plan_read
 from tally.core.records import (
     UTC,
     Call,
     ChangedFile,
     ClaudeCall,
+    CodexCall,
     Conflict,
     Continue,
     DatabaseFacts,
@@ -111,12 +112,15 @@ def database_facts(target: str, root: str) -> DatabaseFacts:
 
 
 def discover_files(root: Path, source: Source) -> Iterator[tuple[Path, Layout]]:
-    """The main Claude files, `<root>/<project>/*.jsonl`, in the byte order of their relative paths.
+    """The eligible source files, in the byte order of their relative paths.
 
-    Links and anything that is not a regular file are skipped. Every folder is listed before the first
-    result, so a folder that cannot be listed stops the command before any file is read. The command
-    admits no other source.
+    Claude: `<root>/<project>/*.jsonl`. Codex: `<root>/YYYY/MM/DD/rollout-*.jsonl`. Links and anything
+    that is not a regular file are skipped. Every folder is listed before the first result, so a folder
+    that cannot be listed stops the command before any file is read.
     """
+    if source == "codex":
+        yield from _codex_rollouts(root)
+        return
     found = []
     with os.scandir(root) as projects:
         for project in projects:
@@ -129,6 +133,40 @@ def discover_files(root: Path, source: Source) -> Iterator[tuple[Path, Layout]]:
     found.sort(key=lambda path: os.fsencode(path.relative_to(root)))
     for path in found:
         yield path, Layout("claude_main", path.name.removesuffix(".jsonl"), None, None)
+
+
+def _is_date_part(name: str, digits: int) -> bool:
+    """A date folder name: the right count of ASCII digits, like the `2040`, `01` and `01` of `YYYY/MM/DD`."""
+    return len(name) == digits and all("0" <= char <= "9" for char in name)
+
+
+def _rollout_files(path: Path, dates: int) -> Iterator[Path]:
+    """The regular `rollout-*.jsonl` files under `path`, `dates` date folders deep: a four-digit year,
+    then two-digit month and day. A folder that is not a real folder, or whose name is not the date
+    part its level wants, ends its level.
+    """
+    if dates == 0:
+        with os.scandir(path) as rollouts:
+            for rollout in rollouts:
+                if (
+                    rollout.name.startswith("rollout-")
+                    and rollout.name.endswith(".jsonl")
+                    and rollout.is_file(follow_symlinks=False)
+                ):
+                    yield Path(rollout.path)
+        return
+    with os.scandir(path) as folders:
+        for folder in folders:
+            if folder.is_dir(follow_symlinks=False) and _is_date_part(folder.name, 4 if dates == 3 else 2):
+                yield from _rollout_files(Path(folder.path), dates - 1)
+
+
+def _codex_rollouts(root: Path) -> Iterator[tuple[Path, Layout]]:
+    """The Codex files `<root>/YYYY/MM/DD/rollout-*.jsonl`, gathered the same way as the Claude files."""
+    found = list(_rollout_files(root, 3))
+    found.sort(key=lambda path: os.fsencode(path.relative_to(root)))
+    for path in found:
+        yield path, Layout("codex_rollout", path.name.removesuffix(".jsonl"), None, None)
 
 
 def read_claude_parent(source_file: Path, layout: Layout) -> str | None:
@@ -182,9 +220,12 @@ def _load_summary(store: sqlite3.Connection, source: Source, session_key: str) -
     return summary
 
 
-def _identity_facts(projected: Session | ClaudeCall) -> IdentityFacts:
+def _identity_facts(projected: Session | ClaudeCall | CodexCall) -> IdentityFacts:
     if isinstance(projected, Session):
         return IdentityFacts(projected.native_id, projected.parent_thread_id, None, False, None)
+    if isinstance(projected, CodexCall):
+        codex_call: Call = projected.call
+        return IdentityFacts(codex_call.session_native_id, None, None, False, codex_call.thread_id)
     call: Call = projected.call
     return IdentityFacts(call.session_native_id, None, projected.agent_id, projected.is_sidechain, call.thread_id)
 
@@ -224,22 +265,26 @@ def _read_file(
         projected = _unwrap(project_record(source, _unwrap(decode_line(line))))
         if isinstance(projected, Ignore):
             continue
-        if not isinstance(projected, (Session, ClaudeCall)):
+        if isinstance(projected, CodexCall) and session is None:
+            # A usage record before the session header, or a file that ends with none, has no header to key by.
+            raise Refused("INVALID_IDENTITY")
+        if not isinstance(projected, (Session, ClaudeCall, CodexCall)):
             raise Refused("INVALID_LINE")  # no other kind of record is handled yet
         identity = _unwrap(session_identity(source, layout, _identity_facts(projected)))
+        _unwrap(agree_session(None if session is None else session.key, identity))
         if session is None:
             _unwrap(claim_session(sql.session_file_key(store, source, identity.key), file_key))
             session = _Session(identity.key, identity.parent_key, _load_summary(store, source, identity.key))
-        if isinstance(projected, ClaudeCall):
+        if isinstance(projected, (ClaudeCall, CodexCall)):
             call = projected.call
-            action = _unwrap(accept_call(call, sql.find_call(store, source, session.key, call)))
+            action = _unwrap(accept_call(call, sql.find_call(store, source, session.key, call), source))
             if isinstance(action, Insert):
                 session = session._replace(summary=_unwrap(update_summary(session.summary, call)))
                 sql.insert_call(store, source, session.key, call)
                 inserted += 1
 
     if session is not None:
-        parent_key = read_claude_parent(path, layout)
+        parent_key = read_claude_parent(path, layout) if source == "claude" else None
         sql.write_session(
             store,
             source,

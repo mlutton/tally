@@ -51,8 +51,8 @@ TURNS_COLUMNS = (
 
 
 def admit_source(source: Source, root: RootFacts) -> Error | None:
-    """Only Claude is read yet, from a real folder."""
-    if source != "claude" or root.is_symlink or not root.is_dir:
+    """The two sources this version reads, Claude and Codex, are admitted from a real folder only."""
+    if source not in ("claude", "codex") or root.is_symlink or not root.is_dir:
         return Error("INVALID_SOURCE")
     return None
 
