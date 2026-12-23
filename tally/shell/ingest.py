@@ -240,7 +240,7 @@ class _Contexts:
 
     def __init__(self):
         self.known: dict[str, CodexContext] = {}
-        self.length = 1  # the text of an empty map is two bytes; each entry adds its own braces less one
+        self.length = 1  # an entry adds its one-entry text less 1, so one entry gives that text's own length
 
     def add(self, context: CodexContext) -> None:
         turn = context.source_turn_id
