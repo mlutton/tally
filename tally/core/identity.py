@@ -3,10 +3,13 @@
 from tally.core.records import (
     AgentInvocation,
     CodexContext,
+    Conflict,
     Error,
     IdentityFacts,
+    Insert,
     Layout,
     SessionIdentity,
+    Skip,
     Source,
 )
 
@@ -21,9 +24,8 @@ def session_identity(source: Source, layout: Layout, facts: IdentityFacts) -> Se
         if layout.kind != "codex_rollout" or facts.agent_id is not None or facts.is_sidechain:
             return Error("INVALID_IDENTITY")
         thread = facts.thread_id if facts.thread_id is not None else facts.native_id
-        # The parent key stays None: an explicit `parent_thread_id` gives the optional parent key, and
-        # the parent key is stored by a later task, the one that joins Codex context to calls (`codex-context`).
-        return SessionIdentity(f"thread:{_escape(thread)}", None)
+        parent = None if facts.parent_thread_id is None else f"thread:{_escape(facts.parent_thread_id)}"
+        return SessionIdentity(f"thread:{_escape(thread)}", parent)
     if source != "claude" or layout.kind != "claude_main":
         return Error("INVALID_IDENTITY")
     if facts.native_id != layout.file_stem or facts.agent_id is not None or facts.is_sidechain:
@@ -36,6 +38,15 @@ def agree_session(established: str | None, identity: SessionIdentity) -> Error |
     if established is not None and identity.key != established:
         return Error("INVALID_IDENTITY")
     return None
+
+
+def agree_parent(established: str | None, incoming: str | None) -> str | None | Error:
+    """The one known parent key, or None when neither is known. Two different known keys are refused."""
+    if established is None:
+        return incoming
+    if incoming is not None and incoming != established:
+        return Error("INVALID_IDENTITY")
+    return established
 
 
 def claim_session(stored_file_key: str | None, file_key: str) -> Error | None:
@@ -54,6 +65,15 @@ def claude_parent(
     return None
 
 
+def accept_context(context: CodexContext, known: CodexContext | None) -> Insert | Skip | Conflict:
+    """Insert the first context of a turn, skip a repeat with the same model, refuse another model."""
+    if known is None:
+        return Insert()
+    if context.model == known.model:
+        return Skip()
+    return Conflict("CONFLICT")
+
+
 def join_model(context: CodexContext | None) -> str | None:
-    """Not yet implemented: no frame path calls it."""
-    return None
+    """The model of a call's turn context, or None when no context is known."""
+    return None if context is None else context.model

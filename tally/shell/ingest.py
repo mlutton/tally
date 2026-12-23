@@ -6,6 +6,7 @@ or `sqlite3.Error` is left to the command. See docs/spec.md, "Shell interfaces".
 """
 
 import hashlib
+import json
 import os
 import sqlite3
 import stat
@@ -15,14 +16,22 @@ from typing import BinaryIO, NamedTuple
 
 from tally.core.admission import HEADER_BYTES
 from tally.core.counts import accept_call, new_summary, stored_model, update_summary
-from tally.core.identity import agree_session, claim_session, session_identity
-from tally.core.progress import MAX_LINE_BYTES, line_limit, line_progress, plan_read
+from tally.core.identity import (
+    accept_context,
+    agree_parent,
+    agree_session,
+    claim_session,
+    join_model,
+    session_identity,
+)
+from tally.core.progress import MAX_LINE_BYTES, context_limit, line_limit, line_progress, plan_read
 from tally.core.records import (
     UTC,
     Call,
     ChangedFile,
     ClaudeCall,
     CodexCall,
+    CodexContext,
     Conflict,
     Continue,
     DatabaseFacts,
@@ -220,6 +229,28 @@ def _load_summary(store: sqlite3.Connection, source: Source, session_key: str) -
     return summary
 
 
+def _context_text(contexts: dict[str, CodexContext]) -> str:
+    """The stored form of a turn map: canonical JSON from turn id to model."""
+    models = {turn: context.model for turn, context in contexts.items()}
+    return json.dumps(models, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+class _Contexts:
+    """One file's turn map and the UTF-8 length of its stored text, bounded as it grows."""
+
+    def __init__(self):
+        self.known: dict[str, CodexContext] = {}
+        self.length = 1  # the text of an empty map is two bytes; each entry adds its own braces less one
+
+    def add(self, context: CodexContext) -> None:
+        turn = context.source_turn_id
+        action = _unwrap(accept_context(context, self.known.get(turn)))
+        if isinstance(action, Insert):
+            self.known[turn] = context
+            self.length += len(_context_text({turn: context}).encode("utf-8")) - 1
+            _unwrap(context_limit(self.length))
+
+
 def _identity_facts(projected: Session | ClaudeCall | CodexCall) -> IdentityFacts:
     if isinstance(projected, Session):
         return IdentityFacts(projected.native_id, projected.parent_thread_id, None, False, None)
@@ -258,12 +289,16 @@ def _read_file(
     session = None
     if saved_key is not None:
         session = _Session(saved_key, None, _load_summary(store, source, saved_key))
+    contexts = _Contexts()
     inserted = 0
     next_offset = offset
     handle.seek(offset)
     for line, next_offset in iter_complete_lines(handle, offset, observed.size):
         projected = _unwrap(project_record(source, _unwrap(decode_line(line))))
         if isinstance(projected, Ignore):
+            continue
+        if isinstance(projected, CodexContext):
+            contexts.add(projected)  # before or after the header: a map alone writes no session
             continue
         if isinstance(projected, CodexCall) and session is None:
             # A usage record before the session header, or a file that ends with none, has no header to key by.
@@ -275,10 +310,14 @@ def _read_file(
         if session is None:
             _unwrap(claim_session(sql.session_file_key(store, source, identity.key), file_key))
             session = _Session(identity.key, identity.parent_key, _load_summary(store, source, identity.key))
+        else:
+            session = session._replace(parent_key=_unwrap(agree_parent(session.parent_key, identity.parent_key)))
         if isinstance(projected, (ClaudeCall, CodexCall)):
             call = projected.call
             action = _unwrap(accept_call(call, sql.find_call(store, source, session.key, call)))
             if isinstance(action, Insert):
+                if isinstance(projected, CodexCall):
+                    call = call._replace(model=join_model(contexts.known.get(call.source_turn_id)))
                 session = session._replace(summary=_unwrap(update_summary(session.summary, call)))
                 sql.insert_call(store, source, session.key, call)
                 inserted += 1
@@ -292,6 +331,7 @@ def _read_file(
             session.parent_key if parent_key is None else parent_key,
             session.summary,
             stored_model(session.summary),
+            _context_text(contexts.known),
             SavedProgress(
                 file_key,
                 observed.device,
