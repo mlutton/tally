@@ -225,5 +225,8 @@ def write_session(
 
 
 def backfill_model(connection: sqlite3.Connection, session_key: str, turn_id: str, model: str) -> int:
-    """Not yet implemented: no frame path calls it."""
-    raise NotImplementedError("model backfill is not implemented yet")
+    """Give `model` to the session's Codex calls of this turn that have none; returns how many there were."""
+    return connection.execute(
+        "UPDATE turns SET model = ? WHERE source = ? AND session_key = ? AND source_turn_id = ? AND model IS NULL",
+        (model, "codex", session_key, turn_id),
+    ).rowcount

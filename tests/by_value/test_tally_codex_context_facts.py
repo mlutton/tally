@@ -158,11 +158,11 @@ class ContextCommand(baseline.Command):
         self.accepted(result, 1, 1)
         self.assertEqual(self.models(db), [("r1", "demo-x")])
 
-    def test_a_context_after_its_call_does_not_change_the_call(self):
+    def test_a_context_after_its_call_names_the_stored_call(self):
         result, db = self.run_one([header(), usage(), context(), usage(), usage("r2")])
         self.accepted(result, 1, 2)
-        self.assertEqual(self.models(db), [("r1", None), ("r2", "demo-x")])
-        self.assertEqual(self.session(db, "model, context_json"), [(None, '{"t1":"demo-x"}')])
+        self.assertEqual(self.models(db), [("r1", "demo-x"), ("r2", "demo-x")])
+        self.assertEqual(self.session(db, "model, context_json"), [("demo-x", '{"t1":"demo-x"}')])
 
     def test_the_parent_key_is_stored(self):
         for name, lines, expected in (

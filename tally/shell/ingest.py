@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import BinaryIO, NamedTuple
 
 from tally.core.admission import HEADER_BYTES
-from tally.core.counts import accept_call, new_summary, stored_model, update_summary
+from tally.core.counts import accept_call, backfill_summary, new_summary, stored_model, update_summary
 from tally.core.identity import (
     accept_context,
     agree_parent,
@@ -242,13 +242,16 @@ class _Contexts:
         self.known: dict[str, CodexContext] = {}
         self.length = 1  # an entry adds its one-entry text less 1, so one entry gives that text's own length
 
-    def add(self, context: CodexContext) -> None:
+    def add(self, context: CodexContext) -> bool:
+        """Whether the context is new to the map; a repeat is not."""
         turn = context.source_turn_id
         action = _unwrap(accept_context(context, self.known.get(turn)))
         if isinstance(action, Insert):
             self.known[turn] = context
             self.length += len(_context_text({turn: context}).encode("utf-8")) - 1
             _unwrap(context_limit(self.length))
+            return True
+        return False
 
 
 def _identity_facts(projected: Session | ClaudeCall | CodexCall) -> IdentityFacts:
@@ -298,7 +301,11 @@ def _read_file(
         if isinstance(projected, Ignore):
             continue
         if isinstance(projected, CodexContext):
-            contexts.add(projected)  # before or after the header: a map alone writes no session
+            added = contexts.add(projected)  # before or after the header: a map alone writes no session
+            if added and session is not None:  # calls stored before their context take its model now
+                turn, model = projected.source_turn_id, projected.model
+                resolved = sql.backfill_model(store, session.key, turn, model)
+                session = session._replace(summary=_unwrap(backfill_summary(session.summary, model, resolved)))
             continue
         if isinstance(projected, CodexCall) and session is None:
             # A usage record before the session header, or a file that ends with none, has no header to key by.
