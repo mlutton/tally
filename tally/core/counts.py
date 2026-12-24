@@ -51,6 +51,13 @@ def new_summary() -> Summary:
     return Summary(0, (0, 0, 0, 0, 0), None, None, None, False, 0)
 
 
+def _fold_model(known: str | None, distinct: bool, model: str) -> tuple[str, bool]:
+    """The first known model and whether another has been seen, after `model`."""
+    if known is None:
+        return model, distinct
+    return known, distinct or known != model
+
+
 def update_summary(summary: Summary, accepted_call: Call) -> Summary | Error:
     counts = add_counts(summary.counts, accepted_call.counts)
     if isinstance(counts, Error):
@@ -64,10 +71,8 @@ def update_summary(summary: Summary, accepted_call: Call) -> Summary | Error:
     model = accepted_call.model
     if model is None:
         unresolved += 1
-    elif known is None:
-        known = model
-    elif known != model:
-        distinct = True
+    else:
+        known, distinct = _fold_model(known, distinct, model)
     return Summary(summary.call_count + 1, counts, started, ended, known, distinct, unresolved)
 
 
@@ -81,5 +86,21 @@ def stored_model(summary: Summary) -> str | None:
 
 
 def backfill_summary(summary: Summary, model: str, resolved: int) -> Summary | Error:
-    """Not yet implemented: no frame path calls it."""
-    return Error("INVALID_LINE")
+    """The summary after `resolved` of its calls that had no model are given `model`.
+
+    A count below 0, or above the number of calls with no model, is refused.
+    """
+    if not 0 <= resolved <= summary.unresolved_count:
+        return Error("INVALID_LINE")
+    if resolved == 0:
+        return summary
+    known, distinct = _fold_model(summary.known_model, summary.has_distinct_models, model)
+    return Summary(
+        summary.call_count,
+        summary.counts,
+        summary.started_at,
+        summary.ended_at,
+        known,
+        distinct,
+        summary.unresolved_count - resolved,
+    )
