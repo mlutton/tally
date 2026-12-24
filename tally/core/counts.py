@@ -17,7 +17,9 @@ def accept_call(call: Call, existing: Call | None) -> Insert | Skip | Conflict:
     """Apply the same rule to both sources.
 
     Insert a new call. Skip a repeat when identity facts, model and counts agree, regardless of
-    timestamp. Otherwise, return a conflict.
+    timestamp. An incoming call with no model agrees with any stored model: a Codex call is judged
+    before it is joined to its turn context. A stored call with no model disagrees with an incoming
+    model. Otherwise, return a conflict.
     """
     if existing is None:
         return Insert()
@@ -25,7 +27,7 @@ def accept_call(call: Call, existing: Call | None) -> Insert | Skip | Conflict:
         call.source_turn_id == existing.source_turn_id
         and call.session_native_id == existing.session_native_id
         and call.thread_id == existing.thread_id
-        and call.model == existing.model
+        and (call.model is None or call.model == existing.model)
         and call.counts == existing.counts
     ):
         return Skip()

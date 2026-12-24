@@ -1,4 +1,4 @@
-"""Where a read starts, how far it may advance, and the line limit."""
+"""Where a read starts, how far it may advance, and the size limits."""
 
 from tally.core.records import (
     Advance,
@@ -12,6 +12,7 @@ from tally.core.records import (
 )
 
 MAX_LINE_BYTES = 8388608  # newline included
+MAX_CONTEXT_BYTES = 4194304  # the stored turn map, as UTF-8
 
 
 def plan_read(saved: SavedProgress | None, observed: ObservedFile) -> Start | Continue | ChangedFile:
@@ -40,5 +41,11 @@ def line_progress(offset: int, byte_length: int, terminated: bool, snapshot_end:
 
 def line_limit(byte_length: int) -> Error | None:
     if byte_length > MAX_LINE_BYTES:
+        return Error("LIMIT")
+    return None
+
+
+def context_limit(byte_length: int) -> Error | None:
+    if byte_length > MAX_CONTEXT_BYTES:
         return Error("LIMIT")
     return None

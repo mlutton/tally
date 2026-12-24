@@ -2,7 +2,7 @@
 
 A transcript ingester, early. Nothing is stable.
 
-The ingester in this repository is built by a locally hosted open-weight model through the `pi` coding harness, working from small tickets. The design, the tests and the review are done with Claude or Codex.
+The ingester in this repository is built from small tickets, by a locally hosted open-weight model through the `pi` coding harness or by Codex. The design, the tests and the review are done with Claude or Codex.
 
 The top-level Python package `tally` is not published, and it shares its name with an unrelated package on PyPI. Do not install that one in its place.
 

@@ -29,7 +29,7 @@ REFUSAL_FIXES = {
     "INVALID_IDENTITY": "the file was not stored; keep one file per session, with session ids that match its name.",
     "INVALID_USAGE": "the file was not stored; leave out the file whose token counts are not valid.",
     "CONFLICT": "the file was not stored; leave out the file that repeats a message id.",
-    "LIMIT": "the file was not stored; leave out the file with a line over 8388608 bytes.",
+    "LIMIT": "the file was not stored; leave out the file with a line over 8388608 bytes or a turn map over 4194304 bytes.",
 }
 
 
@@ -372,14 +372,28 @@ def _codex_call(record: JsonObject) -> CodexCall | Error:
     return CodexCall(Call(key, turn, timestamp, None, counts, session_id, thread))
 
 
-def _project_codex(record: JsonObject) -> Ignore | Session | CodexCall | Error:
-    """Codex records: the session header, one usage record per response, and records that add nothing."""
+def _codex_context(record: JsonObject) -> CodexContext | Error:
+    """The turn and the model that a `turn_context` record names."""
+    payload = record.get("payload")
+    if not isinstance(payload, dict):
+        return Error("INVALID_LINE")
+    turn = payload.get("turn_id")
+    model = payload.get("model")
+    if not _valid_text(turn) or not _valid_text(model) or model == MIXED_MODEL:
+        return Error("INVALID_LINE")
+    return CodexContext(turn, model)
+
+
+def _project_codex(record: JsonObject) -> Ignore | Session | CodexContext | CodexCall | Error:
+    """Codex records: the session header, turn contexts, one usage record per response, and records that add nothing."""
     kind = record.get("type")
     if kind == "session_meta":
         return _codex_session(record)
     if kind == "token_usage_record":
         return _codex_call(record)
-    return Ignore()  # turn_context, token_count events and unknown types add nothing here
+    if kind == "turn_context":
+        return _codex_context(record)
+    return Ignore()  # token_count events and unknown types add nothing
 
 
 def project_record(

@@ -184,6 +184,7 @@ def write_session(
     parent_key: str | None,
     summary: Summary,
     model: str | None,
+    context_json: str,
     progress: SavedProgress,
     now: UTC,
 ) -> None:
@@ -195,7 +196,7 @@ def write_session(
             input_tokens, cache_read_tokens, cache_write_tokens, output_tokens, reasoning_tokens,
             file_key, device, inode, next_offset, head_sha256, tail_sha256, observed_size, observed_mtime_ns,
             context_json, ingested_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT (source, session_key) DO UPDATE SET
             parent_session_key = COALESCE(excluded.parent_session_key, parent_session_key),
             model = excluded.model, started_at = excluded.started_at, ended_at = excluded.ended_at,
@@ -217,6 +218,7 @@ def write_session(
             summary.call_count,
             *summary.counts,
             *progress,
+            context_json,
             now,
         ),
     )
