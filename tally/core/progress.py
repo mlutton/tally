@@ -16,19 +16,22 @@ MAX_CONTEXT_BYTES = 4194304  # the stored turn map, as UTF-8
 
 
 def plan_read(saved: SavedProgress | None, observed: ObservedFile) -> Start | Continue | ChangedFile:
-    """A new file starts; a registered one continues only when unchanged and fully read."""
+    """A new file starts; a registered one continues when it grew, or has the size and time it had.
+
+    Either way its path key, device, inode and both digests must be the stored ones.
+    """
     if saved is None:
         return Start()
-    unchanged = (
+    same_file = (
         observed.file_key == saved.file_key
         and observed.device == saved.device
         and observed.inode == saved.inode
         and observed.head_sha256 == saved.head_sha256
         and observed.tail_sha256 == saved.tail_sha256
-        and observed.size == saved.observed_size == saved.next_offset
-        and observed.mtime_ns == saved.observed_mtime_ns
     )
-    if unchanged:
+    grew = observed.size > saved.observed_size
+    untouched = observed.size == saved.observed_size and observed.mtime_ns == saved.observed_mtime_ns
+    if same_file and (grew or untouched):
         return Continue(saved.next_offset)
     return ChangedFile()
 

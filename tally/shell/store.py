@@ -147,6 +147,14 @@ def session_file_key(connection: sqlite3.Connection, source: Source, session_key
     return None if row is None else row[0]
 
 
+def stored_session(connection: sqlite3.Connection, source: Source, session_key: str) -> tuple[str | None, str]:
+    """The parent key and turn map text of a stored session."""
+    return connection.execute(
+        "SELECT parent_session_key, context_json FROM sessions WHERE source = ? AND session_key = ?",
+        (source, session_key),
+    ).fetchone()
+
+
 def _call(row: tuple, session_native_id: str, thread_id: str | None) -> Call:
     key, source_turn_id, timestamp, model, *counts = row
     return Call(key, source_turn_id, timestamp, model, tuple(counts), session_native_id, thread_id)
@@ -206,7 +214,8 @@ def write_session(
             file_key = excluded.file_key, device = excluded.device, inode = excluded.inode,
             next_offset = excluded.next_offset, head_sha256 = excluded.head_sha256,
             tail_sha256 = excluded.tail_sha256, observed_size = excluded.observed_size,
-            observed_mtime_ns = excluded.observed_mtime_ns, ingested_at = excluded.ingested_at
+            observed_mtime_ns = excluded.observed_mtime_ns, context_json = excluded.context_json,
+            ingested_at = excluded.ingested_at
         """,
         (
             source,
