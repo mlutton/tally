@@ -9,11 +9,8 @@ import unittest
 from pathlib import Path
 
 from tally.core import counts, records
-from tests.by_value import tally_examples
 from tests.by_value import test_tally_baseline as baseline
 from tests.by_value import test_tally_codex_context_facts as context_facts
-
-GREW = tally_examples.DATA / "codex-grew-file"
 
 
 def summary(known, unresolved, distinct=False):
@@ -118,16 +115,6 @@ class BackfillCommand(baseline.Command):
         )
         self.refused(result, "CONFLICT", 1)
         self.assertEqual(self.everything(db), ([], []))
-
-    def test_a_grown_file_is_still_refused_pins_behaviour(self):
-        root = self.work / "grew"
-        tally_examples.install(GREW / "snapshot-a", root)
-        self.accepted(self.ingest(root=root, source="codex"), 1, 1)
-        self.assertEqual(self.models(self.db), [("thread:join", "r9", None)])
-        before = self.everything()
-        tally_examples.append(GREW / "snapshot-b", root)
-        self.refused(self.ingest(root=root, source="codex"), "CHANGED_FILE", 1)
-        self.assertEqual(self.everything(), before)
 
 
 if __name__ == "__main__":

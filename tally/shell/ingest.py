@@ -290,9 +290,12 @@ def _read_file(
         return FileResult(0, False)  # nothing left to read: nothing is written
 
     session = None
-    if saved_key is not None:
-        session = _Session(saved_key, None, _load_summary(store, source, saved_key))
     contexts = _Contexts()
+    if saved_key is not None:
+        parent_key, context_json = sql.stored_session(store, source, saved_key)
+        session = _Session(saved_key, parent_key, _load_summary(store, source, saved_key))
+        for turn, model in json.loads(context_json).items():
+            contexts.add(CodexContext(turn, model))  # no backfill: the stored rows stay as they were read
     inserted = 0
     next_offset = offset
     handle.seek(offset)
