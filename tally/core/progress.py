@@ -42,6 +42,15 @@ def line_progress(offset: int, byte_length: int, terminated: bool, snapshot_end:
     return StopBeforeLine()
 
 
+def nothing_appended(saved: SavedProgress, observed: ObservedFile) -> bool:
+    return observed.size == saved.observed_size
+
+
+def has_fragment(next_offset: int, snapshot_end: int) -> bool:
+    """Whether a read that got to `next_offset` left bytes of the snapshot unread."""
+    return next_offset < snapshot_end
+
+
 def line_limit(byte_length: int) -> Error | None:
     if byte_length > MAX_LINE_BYTES:
         return Error("LIMIT")

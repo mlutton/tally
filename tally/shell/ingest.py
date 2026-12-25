@@ -24,7 +24,15 @@ from tally.core.identity import (
     join_model,
     session_identity,
 )
-from tally.core.progress import MAX_LINE_BYTES, context_limit, line_limit, line_progress, plan_read
+from tally.core.progress import (
+    MAX_LINE_BYTES,
+    context_limit,
+    has_fragment,
+    line_limit,
+    line_progress,
+    nothing_appended,
+    plan_read,
+)
 from tally.core.records import (
     UTC,
     Call,
@@ -187,7 +195,7 @@ def iter_complete_lines(handle: BinaryIO, offset: int, snapshot_end: int) -> Ite
     """Each complete line from `offset`, with the offset after it. The handle is already at `offset`.
 
     No read passes the snapshot or takes more than one byte over the line limit. A final fragment is
-    refused.
+    not yielded: reading stops before it, so it is left for a later run.
     """
     position = offset
     while position < snapshot_end:
@@ -197,7 +205,7 @@ def iter_complete_lines(handle: BinaryIO, offset: int, snapshot_end: int) -> Ite
             raise Refused(too_long.code)
         step = line_progress(position, len(line), line.endswith(b"\n"), snapshot_end)
         if isinstance(step, StopBeforeLine):
-            raise Refused("INVALID_LINE")  # waiting for the rest of a line is not handled yet
+            return
         yield line, step.offset
         position = step.offset
 
@@ -286,8 +294,8 @@ def _read_file(
     if isinstance(plan, ChangedFile):
         raise Refused("CHANGED_FILE")
     offset = plan.offset if isinstance(plan, Continue) else 0
-    if isinstance(plan, Continue) and offset == observed.size:
-        return FileResult(0, False)  # nothing left to read: nothing is written
+    if isinstance(plan, Continue) and nothing_appended(progress, observed):
+        return FileResult(0, has_fragment(offset, observed.size))  # nothing new: nothing is written
 
     session = None
     contexts = _Contexts()
@@ -353,7 +361,7 @@ def _read_file(
             ),
             now,
         )
-    return FileResult(inserted, False)
+    return FileResult(inserted, has_fragment(next_offset, observed.size))
 
 
 def ingest_file(store: sqlite3.Connection, source: Source, path: Path, layout: Layout, now: UTC) -> FileResult | Error:
