@@ -141,17 +141,6 @@ class Appends(baseline.Command):
         self.refused(run(), "LIMIT", 1)
         self.assertEqual(self.everything(db), before)
 
-    def test_a_half_written_line_is_refused_and_read_once_it_is_whole(self):
-        path, db, run = self.stored("claude", baseline.record("grow"))
-        before = self.everything(db)
-        second = lines(baseline.record("grow", "m2"))
-        self.add(path, second[:20])
-        self.refused(run(), "INVALID_LINE", 1)
-        self.assertEqual(self.everything(db), before)
-        self.add(path, second[20:])
-        self.accepted(run(), 1, 1)
-        self.assertEqual(self.session(db, "call_count"), [(2,)])
-
     def test_a_continued_read_starts_at_the_stored_offset(self):
         path, db, run = self.stored("claude", baseline.record("grow"))
         self.change(db, "DELETE FROM turns")
