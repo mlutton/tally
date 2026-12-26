@@ -11,6 +11,7 @@ from tally.core.records import (
     SessionIdentity,
     Skip,
     Source,
+    valid_text,
 )
 
 
@@ -19,13 +20,18 @@ def _escape(component: str) -> str:
 
 
 def session_identity(source: Source, layout: Layout, facts: IdentityFacts) -> SessionIdentity | Error:
-    """The key of a main Claude file or of a Codex rollout. Every other layout or source is refused."""
+    """The key of a Claude file, main or child, or of a Codex rollout. Every other layout or source is refused."""
     if source == "codex":
         if layout.kind != "codex_rollout" or facts.agent_id is not None or facts.is_sidechain:
             return Error("INVALID_IDENTITY")
         thread = facts.thread_id if facts.thread_id is not None else facts.native_id
         parent = None if facts.parent_thread_id is None else f"thread:{_escape(facts.parent_thread_id)}"
         return SessionIdentity(f"thread:{_escape(thread)}", parent)
+    if source == "claude" and layout.kind == "claude_child":
+        agent = layout.agent_stem_id
+        if facts.native_id != layout.parent_folder_id or facts.agent_id not in (None, agent) or not valid_text(agent):
+            return Error("INVALID_IDENTITY")
+        return SessionIdentity(f"agent:{_escape(facts.native_id)}:{_escape(agent)}", None)
     if source != "claude" or layout.kind != "claude_main":
         return Error("INVALID_IDENTITY")
     if facts.native_id != layout.file_stem or facts.agent_id is not None or facts.is_sidechain:
