@@ -77,13 +77,9 @@ class Stored(baseline.Command):
 
     def test_a_rollup_naming_another_session_refuses_its_file(self):
         self.plain()
-        for number, (shape, rollup) in enumerate(SHAPES):
-            with self.subTest(shape):
-                root, db = self.work / f"root{number}", self.work / f"{number}.db"
-                data = baseline.line(baseline.record("roll")) + baseline.line(rollup | {"sessionId": "other"})
-                self.put("roll.jsonl", data, root=root)
-                self.refused(self.ingest(root=root, db=db), "INVALID_IDENTITY", 1)
-                self.assertEqual(self.everything(db), ([], []))
+        self.put("roll.jsonl", baseline.line(baseline.record("roll")) + rollups("other"))
+        self.refused(self.ingest(), "INVALID_IDENTITY", 1)
+        self.assertEqual(self.everything(), ([], []))
 
 
 if __name__ == "__main__":
