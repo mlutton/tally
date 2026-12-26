@@ -44,7 +44,7 @@ The standard-library core receives plain values and returns facts, decisions or 
 | tally/core/counts.py | `accept_call(call: Call, existing: Call \| None) -> Insert \| Skip \| Conflict`. Compare keys, native identity, counts and known Claude model. Codex uses its turn id and counts; leave model join independent. `add_counts(left: Counts, right: Counts) -> Counts \| Error`. `new_summary() -> Summary` returns zero calls, zero counts, absent timestamps and known model, False for has_distinct_models and zero unresolved calls. `update_summary(summary: Summary, accepted_call: Call) -> Summary \| Error` increments unresolved_count only for a null-model call. `stored_model(summary: Summary) -> str \| None` returns <mixed> when has_distinct_models, else None for positive unresolved_count, else known_model. `backfill_summary(summary: Summary, model: str, resolved: int) -> Summary \| Error` subtracts the affected null-model row count and folds the newly known model if resolved is positive. Reject a resolved count outside zero through unresolved_count. Preserve call count, tokens and times. |
 | tally/core/progress.py | `plan_read(saved: SavedProgress \| None, observed: ObservedFile) -> Start \| Continue \| ChangedFile`. `line_progress(offset: int, byte_length: int, terminated: bool, snapshot_end: int) -> Advance \| StopBeforeLine`. `line_limit(byte_length: int) -> Error \| None` refuses a line over the line limit with LIMIT. |
 | tally/core/identity.py | `session_identity(source: Source, layout: Layout, facts: IdentityFacts) -> SessionIdentity \| Error`. `claude_parent(folder_candidate: str \| None, sidecar_tool_use_id: str \| None, parent_matches: tuple[AgentInvocation, ...]) -> str \| None`. Select only a unique matching invocation after deduplicating matching pairs. `join_model(context: CodexContext \| None) -> str \| None` returns the context model or None. No hint is used. `claim_session(stored_file_key: str \| None, file_key: str) -> Error \| None` refuses with INVALID_IDENTITY a session key that another file already holds. |
-| tally/core/admission.py | `admit_source(source: Source, root: RootFacts) -> Error \| None` refuses with INVALID_SOURCE any source it does not read yet (codex among them), a symlink root and a root that is not a folder. `admit_database(db: DatabaseFacts) -> Create \| Open \| Error` refuses with INVALID_DATABASE a symlink or a path under the root; a path that does not exist is Create; an existing file is Open only when its first 100 bytes start `SQLite format 3\x00`, hold `0x54414C59` at bytes 68 to 71 and 1 at bytes 60 to 63, both big-endian; anything else, an empty file included, is INVALID_DATABASE. `admit_schema(tables: Tables) -> Error \| None` takes a tuple of (name, columns), each column (name, type, notnull, pk) from `PRAGMA table_info` (`Column` is tuple[str, str, int, int] and `Tables` is a tuple of (str, tuple of Column)), and passes exactly `sessions` and `turns` with the columns below; indexes and foreign keys are not compared. |
+| tally/core/admission.py | `admit_source(source: Source, root: RootFacts) -> Error \| None` refuses with INVALID_SOURCE any source other than claude and codex, a symlink root and a root that is not a folder. `admit_database(db: DatabaseFacts) -> Create \| Open \| Error` refuses with INVALID_DATABASE a symlink or a path under the root; a path that does not exist is Create; an existing file is Open only when its first 100 bytes start `SQLite format 3\x00`, hold `0x54414C59` at bytes 68 to 71 and 1 at bytes 60 to 63, both big-endian; anything else, an empty file included, is INVALID_DATABASE. `admit_schema(tables: Tables) -> Error \| None` takes a tuple of (name, columns), each column (name, type, notnull, pk) from `PRAGMA table_info` (`Column` is tuple[str, str, int, int] and `Tables` is a tuple of (str, tuple of Column)), and passes exactly `sessions` and `turns` with the columns below; indexes and foreign keys are not compared. |
 
 `tally/shell/cli.py` handles arguments and hands a UTC clock sample to ingestion as a string. `tally/shell/ingest.py` discovers sources, gathers file facts, reads records and coordinates transactions. `tally/shell/store.py` owns SQL, uniqueness lookup, summary updates and progress writes. Raw JSON may exist briefly in memory during projection. The fold and database receive projected fields only. The shell passes bytes and facts to the core, never a file, cursor, iterator that reads input, or clock callable. Tests invoke this CLI with source and database paths they created in their own temporary folder. See `CODING_STANDARDS_SHARED.md`, rules "Functional core" and "Humble object", and `CODING_STANDARDS.md`, rules "Layout" and "Handed-in objects".
 
@@ -56,11 +56,11 @@ The frame defines these entry points before the local tickets extend them. Path 
 
 | File | Signature and frame behavior |
 |---|---|
-| tally/shell/ingest.py | `discover_files(root: Path, source: Source) -> Iterator[tuple[Path, Layout]]` yields candidate paths and layout values. The frame supports main Claude files only and refuses Codex at command admission until Codex ingestion lands. |
+| tally/shell/ingest.py | `discover_files(root: Path, source: Source) -> Iterator[tuple[Path, Layout]]` yields candidate paths and layout values: main Claude files and Codex rollout files. Claude subagent files are not discovered yet. |
 | tally/shell/ingest.py | `read_claude_parent(source_file: Path, layout: Layout) -> str \| None` returns the matched parent key or None. The frame returns None without a sidecar read. |
 | tally/shell/ingest.py | `ingest_file(store: sqlite3.Connection, source: Source, path: Path, layout: Layout, now: UTC) -> FileResult \| Error` owns the transaction and delegates projected counts and decisions to the core. |
-| tally/shell/ingest.py | `iter_complete_lines(handle: BinaryIO, offset: int, snapshot_end: int) -> Iterator[tuple[bytes, int]]` yields complete bytes and their next offset, with shell-owned error reporting. The frame refuses a final fragment; complete-line support stops before it. |
-| tally/shell/store.py | `backfill_model(connection: sqlite3.Connection, session_key: str, turn_id: str, model: str) -> int` affects only null-model Codex rows in the given session and turn, and returns the affected count. The frame entry point refuses until backfill support lands. |
+| tally/shell/ingest.py | `iter_complete_lines(handle: BinaryIO, offset: int, snapshot_end: int) -> Iterator[tuple[bytes, int]]` yields complete bytes and their next offset, with shell-owned error reporting. It stops before a final fragment, which is left for a later run. |
+| tally/shell/store.py | `backfill_model(connection: sqlite3.Connection, session_key: str, turn_id: str, model: str) -> int` affects only null-model Codex rows in the given session and turn, and returns the affected count. |
 
 For an existing session, get the summary's unresolved_count and known-model facts from its turn rows using SQL aggregate queries. In the same transaction, apply backfill_model, feed its count to backfill_summary, and persist stored_model. The sessions table stores the derived model, while the transient Summary tracks unresolved calls.
 
@@ -71,22 +71,22 @@ The word for each refusal. Exit 1 prints one of them.
 | Condition | Word |
 |---|---|
 | not UTF-8; not JSON; duplicate key; nonstandard constant; top level not an object; nesting too deep; a number Python refuses to read | `INVALID_LINE` |
-| each deferred record shape; a final fragment | `INVALID_LINE` |
+| a Claude lineage record (not handled yet) | `INVALID_LINE` |
 | on a call: `message.id`, `message.model` or `timestamp` missing or invalid | `INVALID_LINE` |
 | `sessionId` invalid, missing on a call, or unlike the file stem; invalid `agentId` or `isSidechain`; `agentId` or `isSidechain` true on a call in a main file; a second file claiming a stored session key | `INVALID_IDENTITY` |
 | `usage` not an object; input or output count missing; a count negative, not an integer, a boolean or above 9223372036854775807; `output_tokens_details` not an object; reasoning above output; a session sum above that integer | `INVALID_USAGE` |
-| a turn key already stored | `CONFLICT` |
-| a line over 8388608 bytes, newline included, complete or not | `LIMIT` |
-| a registered file that grew or differs | `CHANGED_FILE` |
-| `--source codex`; root missing, not a folder, or a symlink | `INVALID_SOURCE` |
+| a call key already stored with other identity facts, model or counts (an equal repeat is skipped); two models for one Codex turn | `CONFLICT` |
+| a line over 8388608 bytes, newline included, complete or not; a turn map over 4194304 bytes | `LIMIT` |
+| a registered file that was replaced, got shorter, has other bytes at the saved anchors, or kept its size with another modification time | `CHANGED_FILE` |
+| root missing, not a folder, or a symlink | `INVALID_SOURCE` |
 | database a symlink, under the source root (resolved paths), not a tally database, wrong `user_version` or schema, any `OSError` on the database path, any `sqlite3.Error` | `INVALID_DATABASE` |
 | any other `OSError` on a source folder or file | `IO_ERROR` |
 
 ## Frame behaviour
 
-What each core function does in the first, frame stage. A decision a frame path acts on is implemented; one that no frame path calls is a stub. The sections of this document that describe more than this table does are what later tasks build. Until then the frame reads main Claude files only, ingests no Codex file, refuses roll-up and lineage records, and refuses a file that grew.
+What each core function does now; the heading keeps the name of the first stage, the frame. A function that no path calls is a stub. The command reads main Claude files and Codex rollout files, accepts roll-up records as adding no call and no tokens, and reads what was appended to a file that grew. It does not yet read Claude subagent files or link a child to its parent, and it refuses lineage records.
 
-| Function | In the frame |
+| Function | Now |
 |---|---|
 | `decode_line`, `json_object`, `reject_constant`, `normalize_timestamp` | complete |
 | `project_record` | the order below |
@@ -94,23 +94,26 @@ What each core function does in the first, frame stage. A decision a frame path 
 | `is_claude_lineage` | complete: `type` is `derived-from`; or `system` with `subtype` `compact_boundary`; or `user` with `isCompactSummary` true |
 | `is_synthetic` | complete: True only when the value equals `<synthetic>` exactly; False for every other value, a non-string included. `project_record` returns `Ignore` for an assistant record whose `message.model` it matches |
 | `project_agent_invocations` | stub, returns `()` |
-| `accept_call` | `existing` None: `Insert`; otherwise `Conflict("CONFLICT")` |
+| `accept_call` | complete: `existing` None: `Insert`; a repeat whose identity facts, model and counts agree: `Skip`; otherwise `Conflict("CONFLICT")` |
 | `add_counts`, `new_summary`, `update_summary`, `stored_model` | complete, mixed and unresolved included |
-| `backfill_summary` | stub, returns `Error("INVALID_LINE")` |
-| `plan_read` | `saved` None: `Start`. Same file key, device, inode and both digests, `size == observed_size == next_offset`, same `mtime_ns`: `Continue(next_offset)`. Anything else: `ChangedFile` |
+| `backfill_summary` | complete |
+| `plan_read` | `saved` None: `Start`. Same file key, device, inode and both digests, and either `size > observed_size`, or `size == observed_size` with the same `mtime_ns`: `Continue(next_offset)`. Anything else: `ChangedFile` |
 | `line_progress` | complete: terminated and `offset + byte_length <= snapshot_end`: `Advance`; otherwise `StopBeforeLine` |
-| `session_identity` | `claude_main` only: key `session:<id>` (`%` written `%25`, then `:` written `%3A`), `parent_key` None; `native_id` must equal `file_stem`, `agent_id` None and `is_sidechain` False, else `INVALID_IDENTITY`. Any other layout or source: the same error |
-| `claude_parent`, `join_model` | stubs, return None |
+| `session_identity` | `claude_main`: key `session:<id>` (`%` written `%25`, then `:` written `%3A`), `parent_key` None; `native_id` must equal `file_stem`, `agent_id` None and `is_sidechain` False, else `INVALID_IDENTITY`. `codex_rollout`: key `thread:<id>` from `thread_id`, or `native_id` when there is none, `parent_key` from `parent_thread_id`. Any other layout or source: `INVALID_IDENTITY` |
+| `join_model` | complete |
+| `claude_parent` | stub, returns None |
 
 `project_record`, first match wins:
 
-1. source not `claude`: `INVALID_SOURCE`;
-2. rollup or lineage record: `INVALID_LINE`;
-3. `type` not `assistant`: identify;
+1. source `codex`: the Codex records below; any other source that is not `claude`: `INVALID_SOURCE`;
+2. lineage record: `INVALID_LINE`;
+3. roll-up record, or `type` not `assistant`: identify;
 4. `message` not an object: `INVALID_LINE`;
 5. `message.model` is `<synthetic>`: `Ignore`, with or without usage, before its `usage`, `sessionId`, `agentId` or `isSidechain` is read;
 6. no `usage` key: identify;
 7. a call, checked in this order: `sessionId`, `agentId`, `isSidechain` (`INVALID_IDENTITY`); `message.id`, `message.model`, `timestamp` (`INVALID_LINE`); `usage` (`INVALID_USAGE`).
+
+A Codex record projects by its `type`: `session_meta` gives `Session(payload.id, payload.parent_thread_id)`, `token_usage_record` gives a `CodexCall`, `turn_context` gives a `CodexContext`, and any other type gives `Ignore`.
 
 Identify: `sessionId` absent or null: `Ignore`; present and invalid: `INVALID_IDENTITY`; valid: `Session(sessionId, None)`, unless `agentId` or `isSidechain` is invalid, which is `INVALID_IDENTITY` as on a call. So a Claude file with no calls still gets its session row, unless it holds only synthetic records: a synthetic record (step 5) is ignored before its `sessionId` or any agent fact is read, so it identifies no session, and a file whose only records are synthetic gets no session row. A null `agentId` counts as absent; a non-boolean `isSidechain` is invalid; an absent one is False.
 
@@ -122,9 +125,29 @@ Values: a native id or model is a string that encodes as UTF-8 (a lone surrogate
 python3 -m tally.shell.cli ingest --source claude|codex --root <source-directory> --db <tally-database>
 ```
 
-Run from the repository or an environment with its package importable. The dotted shell entry keeps the package-root restriction in `CODING_STANDARDS.md`, rule "Layout". Run once per source, against the same new Tally database if desired. All three named arguments are required exactly once. Explicit roots only. For Claude, select .jsonl files immediately under each project directory and agent-*.jsonl below a session’s subagents directory, including workflows. For Codex, select rollout-*.jsonl under YYYY/MM/DD. File ids are checked against native identity where the layout uses a session stem, rather than enforcing UUID spelling on synthetic inputs. Ignore other files. Use deterministic relative-path order, skip symlinks at and below the root, and refuse a symlink root, a database under the source root, a symlink database path, or an existing database with unknown ownership/schema. Read source and sidecar files only. Set a Tally application id (`0x54414C59`) and user_version (1) in the database header on creation. Read both from the file header of an existing database, by a plain read-only file read and not through SQLite, before opening it for writes. Verify the two-table schema before any write. Reject a second path claiming the same session key, or a previously known path claiming a different key. One writer at a time using SQLite transactions. Readers may see the last committed state.
+Each behaviour below is marked `[built]` or `[not built]`.
 
-On success print one JSON line with `files`, `inserted_turns` and `pending_files`, all integers for that invocation. `files` counts eligible files successfully considered, including unchanged files. `pending_files` counts files with a withheld final fragment. Exit 0 includes pending fragments, 2 is usage, 1 is the first I/O, database, source-change, limit or data refusal. On exit 1 print `ingest refused: <reason> file=<ordinal>: <fix>` on one line of stderr (ordinal 0 before source iteration), where `<fix>` is one fixed sentence per reason word, held in the core, naming what was not done and what would fix it, with no raw path, record, message, SQL exception or raw value. Use the closed reason words INVALID_SOURCE, INVALID_DATABASE, IO_ERROR, CHANGED_FILE, INVALID_LINE, INVALID_IDENTITY, INVALID_USAGE, CONFLICT and LIMIT. No success JSON on exit 1. Previously committed files remain committed. Roll back the complete transaction for the failed file. A file without established identity and without a complete relevant record writes nothing and is counted as considered. A complete call without established identity is a data refusal.
+Run from the repository or an environment with its package importable. The dotted shell entry keeps the package-root restriction in `CODING_STANDARDS.md`, rule "Layout".
+
+- [built] Run once per source, against the same new Tally database if desired.
+- [built] All three named arguments are required exactly once. Explicit roots only.
+- [built] For Claude, select .jsonl files immediately under each project directory.
+- [not built] For Claude, select agent-*.jsonl below a session’s subagents directory, including workflows.
+- [built] For Codex, select rollout-*.jsonl under YYYY/MM/DD.
+- [built] File ids are checked against native identity where the layout uses a session stem, rather than enforcing UUID spelling on synthetic inputs.
+- [built] Ignore other files. Use deterministic relative-path order.
+- [built] Skip symlinks at and below the root, and refuse a symlink root, a database under the source root, a symlink database path, or an existing database with unknown ownership/schema.
+- [built] Read source files only.
+- [not built] Read sidecar files.
+- [built] Set a Tally application id (`0x54414C59`) and user_version (1) in the database header on creation. Read both from the file header of an existing database, by a plain read-only file read and not through SQLite, before opening it for writes. Verify the two-table schema before any write.
+- [built] Reject a second path claiming the same session key, or a previously known path claiming a different key.
+- [built] One writer at a time using SQLite transactions. Readers may see the last committed state.
+- [built] On success print one JSON line with `files`, `inserted_turns` and `pending_files`, all integers for that invocation. `files` counts eligible files successfully considered, including unchanged files. `pending_files` counts files with a withheld final fragment.
+- [built] Exit 0 includes pending fragments, 2 is usage, 1 is the first I/O, database, source-change, limit or data refusal.
+- [built] On exit 1 print `ingest refused: <reason> file=<ordinal>: <fix>` on one line of stderr (ordinal 0 before source iteration), where `<fix>` is one fixed sentence per reason word, held in the core, naming what was not done and what would fix it, with no raw path, record, message, SQL exception or raw value.
+- [built] Use the closed reason words INVALID_SOURCE, INVALID_DATABASE, IO_ERROR, CHANGED_FILE, INVALID_LINE, INVALID_IDENTITY, INVALID_USAGE, CONFLICT and LIMIT.
+- [built] No success JSON on exit 1. Previously committed files remain committed. Roll back the complete transaction for the failed file.
+- [built] A file without established identity and without a complete relevant record writes nothing and is counted as considered. A complete call without established identity is a data refusal.
 
 ## Two SQLite tables
 
