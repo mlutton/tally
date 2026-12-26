@@ -404,10 +404,10 @@ def project_record(
         return _project_codex(record)
     if source != "claude":
         return Error("INVALID_SOURCE")
-    if is_claude_rollup(record):
-        return Error("INVALID_LINE")  # roll-up records are not handled yet
     if is_claude_lineage(record):
         return Error("INVALID_LINE")  # lineage records are not handled yet
+    if is_claude_rollup(record):
+        return _identify(record)  # repeats usage counted elsewhere: no call and no tokens
     if record.get("type") != "assistant":
         return _identify(record)
     message = record.get("message")
