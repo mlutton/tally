@@ -131,8 +131,9 @@ def database_facts(target: str, root: str) -> DatabaseFacts:
 def discover_files(root: Path, source: Source) -> Iterator[tuple[Path, Layout]]:
     """The eligible source files, in the byte order of their relative paths.
 
-    Claude: `<root>/<project>/*.jsonl`. Codex: `<root>/YYYY/MM/DD/rollout-*.jsonl`. Links and anything
-    that is not a regular file are skipped. Every folder is listed before the first result, so a folder
+    Claude: `<root>/<project>/*.jsonl`, and `agent-*.jsonl` at any depth below
+    `<root>/<project>/<session>/subagents/`. Codex: `<root>/YYYY/MM/DD/rollout-*.jsonl`. Links and
+    anything that is not a regular file are skipped. Every folder is listed before the first result, so a folder
     that cannot be listed stops the command before any file is read.
     """
     if source == "codex":
@@ -146,10 +147,30 @@ def discover_files(root: Path, source: Source) -> Iterator[tuple[Path, Layout]]:
             with os.scandir(project.path) as entries:
                 for entry in entries:
                     if entry.name.endswith(".jsonl") and entry.is_file(follow_symlinks=False):
-                        found.append(Path(entry.path))
-    found.sort(key=lambda path: os.fsencode(path.relative_to(root)))
-    for path in found:
-        yield path, Layout("claude_main", path.name.removesuffix(".jsonl"), None, None)
+                        layout = Layout("claude_main", entry.name.removesuffix(".jsonl"), None, None)
+                        found.append((Path(entry.path), layout))
+                    elif entry.is_dir(follow_symlinks=False):
+                        for path in _child_files(entry.path):
+                            stem = path.name.removesuffix(".jsonl")
+                            found.append((path, Layout("claude_child", stem, entry.name, stem.removeprefix("agent-"))))
+    yield from sorted(found, key=lambda item: os.fsencode(item[0].relative_to(root)))
+
+
+def _child_files(session: str) -> Iterator[Path]:
+    """The regular `agent-*.jsonl` files at any depth below the folder `subagents` of a session folder."""
+    with os.scandir(session) as entries:
+        folders = [entry.path for entry in entries if entry.name == "subagents" and entry.is_dir(follow_symlinks=False)]
+    while folders:
+        with os.scandir(folders.pop()) as entries:
+            for entry in entries:
+                if entry.is_dir(follow_symlinks=False):
+                    folders.append(entry.path)
+                elif (
+                    entry.name.startswith("agent-")
+                    and entry.name.endswith(".jsonl")
+                    and entry.is_file(follow_symlinks=False)
+                ):
+                    yield Path(entry.path)
 
 
 def _is_date_part(name: str, digits: int) -> bool:

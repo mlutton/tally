@@ -252,7 +252,7 @@ def is_claude_lineage(record: JsonObject) -> bool:
     return kind == "user" and record.get("isCompactSummary") is True
 
 
-def _valid_text(value: Json) -> bool:
+def valid_text(value: Json) -> bool:
     """Whether the value may be a native id or a model name."""
     if not isinstance(value, str) or not value.strip():
         return False
@@ -290,7 +290,7 @@ def _claude_counts(usage: Json) -> Counts | Error:
 def _valid_agent_facts(record: JsonObject) -> bool:
     """A null or absent agentId is none; isSidechain, when present, is a boolean."""
     agent_id = record.get("agentId")
-    if agent_id is not None and not _valid_text(agent_id):
+    if agent_id is not None and not valid_text(agent_id):
         return False
     return isinstance(record.get("isSidechain", False), bool)
 
@@ -300,19 +300,19 @@ def _identify(record: JsonObject) -> Ignore | Session | Error:
     session_id = record.get("sessionId")
     if session_id is None:
         return Ignore()
-    if not _valid_text(session_id) or not _valid_agent_facts(record):
+    if not valid_text(session_id) or not _valid_agent_facts(record):
         return Error("INVALID_IDENTITY")
     return Session(session_id, None)
 
 
 def _claude_call(record: JsonObject, message: JsonObject) -> ClaudeCall | Error:
     session_id = record.get("sessionId")
-    if not _valid_text(session_id) or not _valid_agent_facts(record):
+    if not valid_text(session_id) or not _valid_agent_facts(record):
         return Error("INVALID_IDENTITY")
     key = message.get("id")
     model = message.get("model")
     timestamp = normalize_timestamp(record.get("timestamp"))
-    if not _valid_text(key) or not _valid_text(model) or model == MIXED_MODEL or isinstance(timestamp, Error):
+    if not valid_text(key) or not valid_text(model) or model == MIXED_MODEL or isinstance(timestamp, Error):
         return Error("INVALID_LINE")
     counts = _claude_counts(message["usage"])
     if isinstance(counts, Error):
@@ -348,7 +348,7 @@ def _codex_session(record: JsonObject) -> Session | Error:
         return Error("INVALID_LINE")
     thread = payload.get("id")
     parent = payload.get("parent_thread_id")
-    if not _valid_text(thread) or (parent is not None and not _valid_text(parent)):
+    if not valid_text(thread) or (parent is not None and not valid_text(parent)):
         return Error("INVALID_IDENTITY")
     return Session(thread, parent)
 
@@ -359,12 +359,12 @@ def _codex_call(record: JsonObject) -> CodexCall | Error:
         return Error("INVALID_LINE")
     thread = payload.get("thread_id")
     session_id = payload.get("session_id")
-    if not _valid_text(thread) or not _valid_text(session_id):
+    if not valid_text(thread) or not valid_text(session_id):
         return Error("INVALID_IDENTITY")
     key = payload.get("response_id")
     turn = payload.get("turn_id")
     timestamp = normalize_timestamp(record.get("timestamp"))
-    if not _valid_text(key) or (turn is not None and not _valid_text(turn)) or isinstance(timestamp, Error):
+    if not valid_text(key) or (turn is not None and not valid_text(turn)) or isinstance(timestamp, Error):
         return Error("INVALID_LINE")
     counts = _codex_counts(payload.get("usage"))
     if isinstance(counts, Error):
@@ -379,7 +379,7 @@ def _codex_context(record: JsonObject) -> CodexContext | Error:
         return Error("INVALID_LINE")
     turn = payload.get("turn_id")
     model = payload.get("model")
-    if not _valid_text(turn) or not _valid_text(model) or model == MIXED_MODEL:
+    if not valid_text(turn) or not valid_text(model) or model == MIXED_MODEL:
         return Error("INVALID_LINE")
     return CodexContext(turn, model)
 
