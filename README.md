@@ -6,6 +6,20 @@ The ingester in this repository is built from small tickets, each by one of thes
 
 The top-level Python package `tally` is not published, and it shares its name with an unrelated package on PyPI. Do not install that one in its place.
 
+## Use
+
+The command line has one command, `ingest`. Run it from the repository root:
+
+```
+python3 -m tally.shell.cli ingest --source claude|codex --root <source-folder> --db <database-file>
+```
+
+It reads Claude transcripts (`<root>/<project>/*.jsonl`) or Codex rollouts (`<root>/YYYY/MM/DD/rollout-*.jsonl`) and stores one row per model call and one per session, with token counts. Claude subagent files are not read yet.
+
+The database is a SQLite file with two tables, `sessions` and `turns`. The command creates it when the path names nothing; an existing file must be a tally database of this version, and the path must not be under `--root`. Running again reads what was appended to a file since the last run.
+
+Success prints one JSON line with `files`, `inserted_turns` and `pending_files`. A refusal stops the run at the first file it cannot count (Claude resume and compaction records are among what it cannot count yet); files stored before it stay stored. `docs/spec.md` has the refusal words, the counting rules and, under "Command", which described behaviour is built.
+
 ## Layout
 
 - `tally/core`: decisions, as pure modules. The shared check `tests/by_value/test_the_core_has_no_effects.py` reads their source and fails on an effect. Its data is `tests/by_value/core_check_data.json`.
