@@ -5,6 +5,7 @@ as `Refused`, which carries the core's reason word; `ingest_file` returns it as 
 or `sqlite3.Error` is left to the command. See docs/spec.md, "Shell interfaces".
 """
 
+import errno
 import hashlib
 import json
 import os
@@ -21,8 +22,11 @@ from tally.core.identity import (
     agree_parent,
     agree_session,
     claim_session,
+    claude_parent,
     join_model,
+    session_folder_level,
     session_identity,
+    wants_parent,
 )
 from tally.core.progress import (
     MAX_LINE_BYTES,
@@ -35,6 +39,7 @@ from tally.core.progress import (
 )
 from tally.core.records import (
     UTC,
+    AgentInvocation,
     Call,
     ChangedFile,
     ClaudeCall,
@@ -57,11 +62,15 @@ from tally.core.records import (
     StopBeforeLine,
     Summary,
     decode_line,
+    project_agent_invocations,
     project_record,
+    sidecar_tool_use_id,
 )
 from tally.shell import store as sql
 
 ANCHOR_BYTES = 4096
+# A sidecar or parent file that is not there to be read: missing, a link, or a name too long to exist.
+ABSENT_ERRORS = (errno.ENOENT, errno.ENOTDIR, errno.ELOOP, errno.ENAMETOOLONG)
 
 
 class FileResult(NamedTuple):
@@ -133,7 +142,7 @@ def discover_files(root: Path, source: Source) -> Iterator[tuple[Path, Layout]]:
 
     Claude: `<root>/<project>/*.jsonl`, and `agent-*.jsonl` at any depth below
     `<root>/<project>/<session>/subagents/`. Codex: `<root>/YYYY/MM/DD/rollout-*.jsonl`. Links and
-    anything that is not a regular file are skipped. Every folder is listed before the first result, so a folder
+    anything that is not a regular file are skipped. Every folder the walk enters is listed before the first result, so a folder
     that cannot be listed stops the command before any file is read.
     """
     if source == "codex":
@@ -207,9 +216,68 @@ def _codex_rollouts(root: Path) -> Iterator[tuple[Path, Layout]]:
         yield path, Layout("codex_rollout", path.name.removesuffix(".jsonl"), None, None)
 
 
-def read_claude_parent(source_file: Path, layout: Layout) -> str | None:
-    """Not yet implemented: reads nothing."""
-    return None
+def _open_if_regular(path: Path) -> BinaryIO | None:
+    """The open file at `path`, or None when no regular file is there. Any other `OSError` is raised."""
+    try:
+        if not stat.S_ISREG(os.lstat(path).st_mode):
+            return None
+        return _open_for_reading(path)
+    except OSError as error:
+        if error.errno in ABSENT_ERRORS:
+            return None
+        raise
+
+
+def _read_sidecar(source_file: Path) -> str | None:
+    """The `toolUseId` text of the child's sidecar, or None when the sidecar gives none."""
+    handle = _open_if_regular(source_file.with_name(source_file.name.removesuffix(".jsonl") + ".meta.json"))
+    if handle is None:
+        return None
+    with handle:
+        data = handle.read(MAX_LINE_BYTES + 1)
+    if line_limit(len(data)) is not None:
+        return None
+    sidecar = decode_line(data)
+    if isinstance(sidecar, Error):
+        return None
+    return sidecar_tool_use_id(sidecar)
+
+
+def _agent_invocations(parent_file: Path) -> tuple[AgentInvocation, ...]:
+    """The distinct invocations in the complete lines of a parent file; none when no regular file is there."""
+    handle = _open_if_regular(parent_file)
+    if handle is None:
+        return ()
+    found = set()
+    with handle:
+        for line, _ in iter_complete_lines(handle, 0, os.fstat(handle.fileno()).st_size):
+            record = decode_line(line)
+            if not isinstance(record, Error):
+                found.update(_unwrap(project_agent_invocations(record)))
+    return tuple(found)
+
+
+def read_claude_parent(
+    source_file: Path, layout: Layout, scans: dict[Path, tuple[AgentInvocation, ...]]
+) -> str | None:
+    """The key of the parent of a Claude child, or None when no link is known.
+
+    `scans` keeps each parent file's invocations, so one dict reads a parent file at most once.
+    """
+    tool_use_id = _read_sidecar(source_file)
+    if tool_use_id is None:
+        return None
+    level = session_folder_level(tuple(folder.name for folder in source_file.parents), layout.parent_folder_id)
+    if level is None:
+        return None
+    session_folder = source_file.parents[level]
+    parent_file = session_folder.with_name(session_folder.name + ".jsonl")
+    if parent_file not in scans:
+        scans[parent_file] = _agent_invocations(parent_file)
+    main = Layout("claude_main", session_folder.name, None, None)
+    facts = IdentityFacts(session_folder.name, None, None, False, None)
+    candidate = _unwrap(session_identity("claude", main, facts)).key
+    return claude_parent(candidate, tool_use_id, scans[parent_file])
 
 
 def iter_complete_lines(handle: BinaryIO, offset: int, snapshot_end: int) -> Iterator[tuple[bytes, int]]:
@@ -294,7 +362,13 @@ def _identity_facts(projected: Session | ClaudeCall | CodexCall) -> IdentityFact
 
 
 def _read_file(
-    store: sqlite3.Connection, source: Source, path: Path, layout: Layout, handle: BinaryIO, now: UTC
+    store: sqlite3.Connection,
+    source: Source,
+    path: Path,
+    layout: Layout,
+    handle: BinaryIO,
+    now: UTC,
+    scans: dict[Path, tuple[AgentInvocation, ...]],
 ) -> FileResult:
     """One file's reads and writes, inside the caller's transaction."""
     facts = os.fstat(handle.fileno())
@@ -316,7 +390,13 @@ def _read_file(
         raise Refused("CHANGED_FILE")
     offset = plan.offset if isinstance(plan, Continue) else 0
     if isinstance(plan, Continue) and nothing_appended(progress, observed):
-        return FileResult(0, has_fragment(offset, observed.size))  # nothing new: nothing is written
+        # Nothing new to count. A parent found only now is the one thing written.
+        parent_key, _ = sql.stored_session(store, source, saved_key)
+        if wants_parent(layout, parent_key):
+            parent_key = read_claude_parent(path, layout, scans)
+            if parent_key is not None:
+                sql.link_parent(store, source, saved_key, parent_key)
+        return FileResult(0, has_fragment(offset, observed.size))
 
     session = None
     contexts = _Contexts()
@@ -362,12 +442,14 @@ def _read_file(
                 inserted += 1
 
     if session is not None:
-        parent_key = read_claude_parent(path, layout) if source == "claude" else None
+        parent_key = session.parent_key
+        if wants_parent(layout, parent_key):
+            parent_key = read_claude_parent(path, layout, scans)
         sql.write_session(
             store,
             source,
             session.key,
-            session.parent_key if parent_key is None else parent_key,
+            parent_key,
             session.summary,
             stored_model(session.summary),
             _context_text(contexts.known),
@@ -385,12 +467,19 @@ def _read_file(
     return FileResult(inserted, has_fragment(next_offset, observed.size))
 
 
-def ingest_file(store: sqlite3.Connection, source: Source, path: Path, layout: Layout, now: UTC) -> FileResult | Error:
+def ingest_file(
+    store: sqlite3.Connection,
+    source: Source,
+    path: Path,
+    layout: Layout,
+    now: UTC,
+    scans: dict[Path, tuple[AgentInvocation, ...]],
+) -> FileResult | Error:
     """Store one file in one transaction: all of it, or nothing when it is refused."""
     sql.begin(store)
     try:
         with _open_for_reading(path) as handle:
-            result = _read_file(store, source, path, layout, handle, now)
+            result = _read_file(store, source, path, layout, handle, now, scans)
         sql.commit(store)
     except Refused as refused:
         return Error(refused.code)

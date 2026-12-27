@@ -14,7 +14,7 @@ The command line has one command, `ingest`. Run it from the repository root:
 python3 -m tally.shell.cli ingest --source claude|codex --root <source-folder> --db <database-file>
 ```
 
-It reads Claude transcripts (`<root>/<project>/*.jsonl`) or Codex rollouts (`<root>/YYYY/MM/DD/rollout-*.jsonl`) and stores one row per model call and one per session, with token counts. Claude subagent files are not read yet.
+It reads Claude transcripts (`<root>/<project>/*.jsonl`) or Codex rollouts (`<root>/YYYY/MM/DD/rollout-*.jsonl`) and stores one row per model call and one per session, with token counts. It also reads Claude subagent files (`agent-*.jsonl` below `<root>/<project>/<session>/subagents/`), each as its own session, and links one to its parent when its `.meta.json` sidecar names an `Agent` call the parent made.
 
 The database is a SQLite file with two tables, `sessions` and `turns`. The command creates it when the path names nothing; an existing file must be a tally database of this version, and the path must not be under `--root`. Running again reads what was appended to a file since the last run.
 

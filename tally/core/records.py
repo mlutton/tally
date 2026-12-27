@@ -420,6 +420,29 @@ def project_record(
     return _claude_call(record, message)
 
 
+def sidecar_tool_use_id(sidecar: JsonObject) -> str | None:
+    """The `toolUseId` text of a child's sidecar, or None when it gives none."""
+    tool_use_id = sidecar.get("toolUseId")
+    return tool_use_id if isinstance(tool_use_id, str) else None
+
+
 def project_agent_invocations(record: JsonObject) -> tuple[AgentInvocation, ...] | Error:
-    """Not yet implemented: no frame path calls it."""
-    return ()
+    """The `Agent` tool uses of an assistant record that names its message id, in order. Other records and
+    blocks add nothing.
+    """
+    if record.get("type") != "assistant":
+        return ()
+    message = record.get("message")
+    if not isinstance(message, dict) or not valid_text(message.get("id")):
+        return ()
+    content = message.get("content")
+    if not isinstance(content, list):
+        return ()
+    return tuple(
+        AgentInvocation(block["id"], message["id"])
+        for block in content
+        if isinstance(block, dict)
+        and block.get("type") == "tool_use"
+        and block.get("name") == "Agent"
+        and valid_text(block.get("id"))
+    )
