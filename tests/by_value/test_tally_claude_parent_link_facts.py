@@ -102,6 +102,30 @@ class Core(unittest.TestCase):
             with self.subTest(name):
                 self.assertEqual(identity.claude_parent(LINKED, tool_id, matches), wanted)
 
+    def test_a_sidecar_gives_only_a_text_tool_use_id(self):
+        self.assertTrue(hasattr(records, "sidecar_tool_use_id"), "sidecar_tool_use_id is missing")
+        cases = (
+            ("text", {"toolUseId": "t1"}, "t1"),
+            ("a number", {"toolUseId": 7}, None),
+            ("no such key", {"other": "t1"}, None),
+        )
+        for name, sidecar, wanted in cases:
+            with self.subTest(name):
+                self.assertEqual(records.sidecar_tool_use_id(sidecar), wanted)
+
+    def test_the_session_folder_is_the_topmost_one_that_holds_subagents(self):
+        self.assertTrue(hasattr(identity, "session_folder_level"), "session_folder_level is missing")
+        cases = (
+            ("directly in subagents", ("subagents", "s", "project"), 1),
+            ("in a workflow folder", ("wf", "workflows", "subagents", "s", "project"), 3),
+            ("an inner folder named as the session", ("subagents", "s", "subagents", "s", "project"), 3),
+            ("no subagents folder", ("other", "s", "project"), None),
+            ("another session", ("subagents", "t", "project"), None),
+        )
+        for name, folder_names, wanted in cases:
+            with self.subTest(name):
+                self.assertEqual(identity.session_folder_level(folder_names, "s"), wanted)
+
     def test_only_a_child_with_no_parent_wants_one(self):
         self.assertTrue(hasattr(identity, "wants_parent"), "wants_parent is missing")
         cases = (

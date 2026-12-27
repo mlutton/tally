@@ -24,6 +24,7 @@ from tally.core.identity import (
     claim_session,
     claude_parent,
     join_model,
+    session_folder_level,
     session_identity,
     wants_parent,
 )
@@ -63,6 +64,7 @@ from tally.core.records import (
     decode_line,
     project_agent_invocations,
     project_record,
+    sidecar_tool_use_id,
 )
 from tally.shell import store as sql
 
@@ -226,7 +228,7 @@ def _open_if_regular(path: Path) -> BinaryIO | None:
         raise
 
 
-def _sidecar_tool_use_id(source_file: Path) -> str | None:
+def _read_sidecar(source_file: Path) -> str | None:
     """The `toolUseId` text of the child's sidecar, or None when the sidecar gives none."""
     handle = _open_if_regular(source_file.with_name(source_file.name.removesuffix(".jsonl") + ".meta.json"))
     if handle is None:
@@ -238,8 +240,7 @@ def _sidecar_tool_use_id(source_file: Path) -> str | None:
     sidecar = decode_line(data)
     if isinstance(sidecar, Error):
         return None
-    tool_use_id = sidecar.get("toolUseId")
-    return tool_use_id if isinstance(tool_use_id, str) else None
+    return sidecar_tool_use_id(sidecar)
 
 
 def _agent_invocations(parent_file: Path) -> tuple[AgentInvocation, ...]:
@@ -263,15 +264,13 @@ def read_claude_parent(
 
     `scans` keeps each parent file's invocations, so one dict reads a parent file at most once.
     """
-    tool_use_id = _sidecar_tool_use_id(source_file)
+    tool_use_id = _read_sidecar(source_file)
     if tool_use_id is None:
         return None
-    # The topmost `subagents` folder of this session, so a folder inside it with the same name is not one.
-    session_folder = [
-        folder.parent
-        for folder in source_file.parents
-        if folder.name == "subagents" and folder.parent.name == layout.parent_folder_id
-    ][-1]
+    level = session_folder_level(tuple(folder.name for folder in source_file.parents), layout.parent_folder_id)
+    if level is None:
+        return None
+    session_folder = source_file.parents[level]
     parent_file = session_folder.with_name(session_folder.name + ".jsonl")
     if parent_file not in scans:
         scans[parent_file] = _agent_invocations(parent_file)

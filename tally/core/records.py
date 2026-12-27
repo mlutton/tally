@@ -420,6 +420,12 @@ def project_record(
     return _claude_call(record, message)
 
 
+def sidecar_tool_use_id(sidecar: JsonObject) -> str | None:
+    """The `toolUseId` text of a child's sidecar, or None when it gives none."""
+    tool_use_id = sidecar.get("toolUseId")
+    return tool_use_id if isinstance(tool_use_id, str) else None
+
+
 def project_agent_invocations(record: JsonObject) -> tuple[AgentInvocation, ...] | Error:
     """The `Agent` tool uses of an assistant record that names its message id, in order. Other records and
     blocks add nothing.

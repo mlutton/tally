@@ -62,6 +62,16 @@ def claim_session(stored_file_key: str | None, file_key: str) -> Error | None:
     return None
 
 
+def session_folder_level(folder_names: tuple[str, ...], session: str) -> int | None:
+    """Which of a child file's folders, named nearest first, is its session folder: the topmost one named
+    `session` that holds a folder named `subagents`. None when there is none.
+    """
+    for level in range(len(folder_names) - 1, 0, -1):
+        if folder_names[level] == session and folder_names[level - 1] == "subagents":
+            return level
+    return None
+
+
 def claude_parent(
     folder_candidate: str | None,
     sidecar_tool_use_id: str | None,
