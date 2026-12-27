@@ -1,4 +1,4 @@
-"""The core by value: behaviour that lasts. Refusals a later task replaces are in test_tally_deferred_*.py.
+"""The core by value: behaviour that lasts.
 
 A test checks the module is present before importing it, so that without it the test fails by assertion.
 Result types are told apart with isinstance: empty named tuples compare equal.
