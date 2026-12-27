@@ -73,7 +73,7 @@ The word for each refusal. Exit 1 prints one of them.
 | not UTF-8; not JSON; duplicate key; nonstandard constant; top level not an object; nesting too deep; a number Python refuses to read | `INVALID_LINE` |
 | on a call: `message.id`, `message.model` or `timestamp` missing or invalid | `INVALID_LINE` |
 | `sessionId` invalid, missing on a call, or unlike the file stem; invalid `agentId` or `isSidechain`; `agentId` or `isSidechain` true on a call in a main file; a second file claiming a stored session key | `INVALID_IDENTITY` |
-| `usage` not an object; input or output count missing; a count negative, not an integer, a boolean or above 9223372036854775807; `output_tokens_details` not an object; reasoning above output; a session sum above that integer | `INVALID_USAGE` |
+| `usage` not an object; input or output count missing; a count negative, not an integer, a boolean or above 9223372036854775807; `output_tokens_details` not an object; reasoning above output (but see "Counting rules" for a Claude call with no tokens); a session sum above that integer | `INVALID_USAGE` |
 | a call key already stored with other identity facts, model or counts (an equal repeat is skipped); two models for one Codex turn | `CONFLICT` |
 | a line over 8388608 bytes, newline included, complete or not; a turn map over 4194304 bytes | `LIMIT` |
 | a registered file that was replaced, got shorter, has other bytes at the saved anchors, or kept its size with another modification time | `CHANGED_FILE` |
@@ -153,7 +153,7 @@ Run from the repository or an environment with its package importable. The dotte
 
 ## Two SQLite tables
 
-All times below are TEXT in normalized UTC `YYYY-MM-DDTHH:MM:SS.sssZ`. Native ids and models are nonblank strings, bounded to 256 UTF-8 bytes with no controls. Exclude unknown fields. Bind SQL values. Token values and aggregate counters are nonnegative signed SQLite integers. Refuse invalid counts, booleans, overflow and contradictions rather than repairing them.
+All times below are TEXT in normalized UTC `YYYY-MM-DDTHH:MM:SS.sssZ`. Native ids and models are nonblank strings, bounded to 256 UTF-8 bytes with no controls. Exclude unknown fields. Bind SQL values. Token values and aggregate counters are nonnegative signed SQLite integers. Refuse invalid counts, booleans, overflow and contradictions rather than repairing them, except the reasoning count of a Claude call with no tokens ("Counting rules").
 
 | sessions column | SQLite type and meaning |
 |---|---|
@@ -185,7 +185,7 @@ Use a unique lookup by file_key and index Codex pending model by the session pai
 
 ## Counting rules
 
-Two equal keys in separate native sessions remain separate calls. The five-tuple in this document is **(input, cache read, cache write, output, reasoning)**. Claude input is its native input metric alongside separately reported cache counts. Whether the native input excludes cache counters was not measured (NOT CONFIRMED). Codex input includes cache reads. Reasoning is part of output on both sources. Cross-source sums of native input are not a normalized billable token metric. Never add the five columns into a grand token total. Require input/output on a recognized call with usage. Default missing cache/reasoning counters to zero for this subset (unknown contribution). Claude maps message.usage input_tokens, cache_read_input_tokens, cache_creation_input_tokens, output_tokens and output_tokens_details.thinking_tokens. Codex maps payload.usage input_tokens, cached_input_tokens, cache_write_input_tokens, output_tokens and reasoning_output_tokens. When supplied, validate Codex total_tokens equals input plus output, cached input does not exceed input and reasoning does not exceed output. Validate Claude reasoning does not exceed output. A partial assistant record with valid usage and id counts even with null stop_reason. An assistant record without usage is not counted; its `sessionId` still identifies the session.
+Two equal keys in separate native sessions remain separate calls. The five-tuple in this document is **(input, cache read, cache write, output, reasoning)**. Claude input is its native input metric alongside separately reported cache counts. Whether the native input excludes cache counters was not measured (NOT CONFIRMED). Codex input includes cache reads. Reasoning is part of output on both sources. Cross-source sums of native input are not a normalized billable token metric. Never add the five columns into a grand token total. Require input/output on a recognized call with usage. Default missing cache/reasoning counters to zero for this subset (unknown contribution). Claude maps message.usage input_tokens, cache_read_input_tokens, cache_creation_input_tokens, output_tokens and output_tokens_details.thinking_tokens. Codex maps payload.usage input_tokens, cached_input_tokens, cache_write_input_tokens, output_tokens and reasoning_output_tokens. When supplied, validate Codex total_tokens equals input plus output, cached input does not exceed input and reasoning does not exceed output. Validate Claude reasoning does not exceed output, with one exception: on a Claude call whose input, cache read, cache write and output counts are all 0, the reasoning count is checked like any count and then stored as 0, so the stored reasoning is not the file's number, and a repeat is compared on what is stored. A partial assistant record with valid usage and id counts even with null stop_reason. An assistant record without usage is not counted; its `sessionId` still identifies the session.
 
 | Rule | Required behavior | Careless wrong count | Worked example |
 |---|---|---|---|
@@ -242,6 +242,16 @@ Claude turn `m2`, demo-c, 2040-01-01T00:00:01.000Z, `(4, 2, 1, 3, 1)`. `session:
 ```
 
 Claude turn `m3`, demo-c, 2040-01-01T00:00:02.000Z, `(4, 2, 1, 3, 1)`. `session:synth` has 1 call and totals `(4, 2, 1, 3, 1)`. Wrong: 2 calls, same token totals.
+
+### claude-zero-call — a call with no tokens
+
+`project/zero.jsonl`
+
+```jsonl
+{"type":"assistant","sessionId":"zero","timestamp":"2040-01-01T00:00:01.000Z","message":{"id":"m0","model":"demo-c","usage":{"input_tokens":0,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"output_tokens":0,"output_tokens_details":{"thinking_tokens":19}}}}
+```
+
+Claude turn `m0`, demo-c, 2040-01-01T00:00:01.000Z, `(0, 0, 0, 0, 0)`. `session:zero` has 1 call and totals `(0, 0, 0, 0, 0)`. Wrong: refuse the file `INVALID_USAGE`, or store reasoning 19.
 
 ### claude-child — roll-up totals and parent attribution
 
