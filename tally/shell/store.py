@@ -233,6 +233,14 @@ def write_session(
     )
 
 
+def link_parent(connection: sqlite3.Connection, source: Source, session_key: str, parent_key: str) -> None:
+    """Set the parent key of a stored session and no other column."""
+    connection.execute(
+        "UPDATE sessions SET parent_session_key = ? WHERE source = ? AND session_key = ?",
+        (parent_key, source, session_key),
+    )
+
+
 def backfill_model(connection: sqlite3.Connection, session_key: str, turn_id: str, model: str) -> int:
     """Give `model` to the session's Codex calls of this turn that have none; returns how many there were."""
     return connection.execute(

@@ -76,8 +76,9 @@ def _ingest(source: str, root: str, db: str, now: str) -> int:
                     return _refuse(refused.code, ordinal)
             store.admitted(connection)
             inserted = pending = 0
+            scans = {}  # each parent file's invocations, for this run
             for ordinal, (path, layout) in enumerate(files, start=1):
-                result = ingest.ingest_file(connection, source, path, layout, now)
+                result = ingest.ingest_file(connection, source, path, layout, now, scans)
                 if isinstance(result, Error):
                     return _refuse(result.code, ordinal)
                 inserted += result.inserted_turns

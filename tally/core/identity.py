@@ -67,8 +67,14 @@ def claude_parent(
     sidecar_tool_use_id: str | None,
     parent_matches: tuple[AgentInvocation, ...],
 ) -> str | None:
-    """Not yet implemented: no frame path calls it."""
-    return None
+    """The candidate, when exactly one distinct invocation has the sidecar's tool use id; otherwise None."""
+    matched = {match for match in parent_matches if match.tool_use_id == sidecar_tool_use_id}
+    return folder_candidate if len(matched) == 1 else None
+
+
+def wants_parent(layout: Layout, parent_key: str | None) -> bool:
+    """Whether a parent is still to be looked for: only for a Claude child with none."""
+    return layout.kind == "claude_child" and parent_key is None
 
 
 def accept_context(context: CodexContext, known: CodexContext | None) -> Insert | Skip | Conflict:
