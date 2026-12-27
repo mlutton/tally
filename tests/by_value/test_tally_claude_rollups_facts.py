@@ -1,7 +1,6 @@
 """Roll-ups: a record that repeats usage counted elsewhere names its session and adds nothing.
 
-The core answers are tested by value; what is stored is tested through the command. A test whose name
-says it pins behaviour passes on the base too.
+The core answers are tested by value; what is stored is tested through the command.
 """
 
 import unittest
@@ -28,12 +27,6 @@ ANSWERS = (
     ("a text as isSidechain", {"sessionId": "roll", "isSidechain": "no"}, records.Error, ("INVALID_IDENTITY",)),
 )
 
-LINEAGE = (
-    ("derived-from", {"type": "derived-from"}),
-    ("compact_boundary", {"type": "system", "subtype": "compact_boundary"}),
-    ("a result that is also a compact summary", {"type": "user", "toolUseResult": {}, "isCompactSummary": True}),
-)
-
 
 class Projected(unittest.TestCase):
     def check(self, record, kind, fields):
@@ -45,11 +38,6 @@ class Projected(unittest.TestCase):
             for name, held, kind, fields in ANSWERS:
                 with self.subTest(shape=shape, holds=name):
                     self.check(rollup | held, kind, fields)
-
-    def test_a_lineage_record_is_still_refused_pins_unchanged_behaviour(self):
-        for name, marker in LINEAGE:
-            with self.subTest(name):
-                self.check(marker | {"sessionId": "roll"}, records.Error, ("INVALID_LINE",))
 
 
 def rollups(session):

@@ -48,7 +48,7 @@ The standard-library core receives plain values and returns facts, decisions or 
 
 `tally/shell/cli.py` handles arguments and hands a UTC clock sample to ingestion as a string. `tally/shell/ingest.py` discovers sources, gathers file facts, reads records and coordinates transactions. `tally/shell/store.py` owns SQL, uniqueness lookup, summary updates and progress writes. Raw JSON may exist briefly in memory during projection. The fold and database receive projected fields only. The shell passes bytes and facts to the core, never a file, cursor, iterator that reads input, or clock callable. Tests invoke this CLI with source and database paths they created in their own temporary folder. See `CODING_STANDARDS_SHARED.md`, rules "Functional core" and "Humble object", and `CODING_STANDARDS.md`, rules "Layout" and "Handed-in objects".
 
-Open one source file at a time in binary mode; while a child file is open, its sidecar and its parent file are opened too. Snapshot its size on the open descriptor and consume at most that many bytes, with bounded reads for a single line. A large file needs a line buffer and its decoded object, not a file-sized buffer. Set a proposed 8 MiB maximum line size, including the newline. An oversized complete or incomplete line fails the file transaction. Bound each read by both the remaining snapshot bytes and the line cap plus one byte so the shell can distinguish a cap violation. Persist dedup state as indexed turn rows and use point lookups. Keep only the active file's bounded Codex model map in memory. Do not concatenate the source into a JSON array, prefilter by substring, accumulate raw records, or put raw input into SQLite even temporarily.
+Open one source file at a time in binary mode; while a child file is open, its sidecar and its parent file may be opened too. Snapshot its size on the open descriptor and consume at most that many bytes, with bounded reads for a single line. A large file needs a line buffer and its decoded object, not a file-sized buffer. Set a proposed 8 MiB maximum line size, including the newline. An oversized complete or incomplete line fails the file transaction. Bound each read by both the remaining snapshot bytes and the line cap plus one byte so the shell can distinguish a cap violation. Persist dedup state as indexed turn rows and use point lookups. Keep only the active file's bounded Codex model map in memory. Do not concatenate the source into a JSON array, prefilter by substring, accumulate raw records, or put raw input into SQLite even temporarily.
 
 ## Shell interfaces
 
@@ -71,7 +71,6 @@ The word for each refusal. Exit 1 prints one of them.
 | Condition | Word |
 |---|---|
 | not UTF-8; not JSON; duplicate key; nonstandard constant; top level not an object; nesting too deep; a number Python refuses to read | `INVALID_LINE` |
-| a Claude lineage record (not handled yet) | `INVALID_LINE` |
 | on a call: `message.id`, `message.model` or `timestamp` missing or invalid | `INVALID_LINE` |
 | `sessionId` invalid, missing on a call, or unlike the file stem; invalid `agentId` or `isSidechain`; `agentId` or `isSidechain` true on a call in a main file; a second file claiming a stored session key | `INVALID_IDENTITY` |
 | `usage` not an object; input or output count missing; a count negative, not an integer, a boolean or above 9223372036854775807; `output_tokens_details` not an object; reasoning above output; a session sum above that integer | `INVALID_USAGE` |
@@ -84,7 +83,7 @@ The word for each refusal. Exit 1 prints one of them.
 
 ## Frame behaviour
 
-What each core function does now; the heading keeps the name of the first stage, the frame. A function that no path calls is a stub. The command reads main Claude files, Claude subagent files and Codex rollout files, links a Claude child to its parent, accepts roll-up records as adding no call and no tokens, and reads what was appended to a file that grew. It refuses lineage records.
+What each core function does now; the heading keeps the name of the first stage, the frame. A function that no path calls is a stub. The command reads main Claude files, Claude subagent files and Codex rollout files, links a Claude child to its parent, accepts roll-up and lineage records as adding no call and no tokens, and reads what was appended to a file that grew.
 
 | Function | Now |
 |---|---|
@@ -109,7 +108,7 @@ What each core function does now; the heading keeps the name of the first stage,
 `project_record`, first match wins:
 
 1. source `codex`: the Codex records below; any other source that is not `claude`: `INVALID_SOURCE`;
-2. lineage record: `INVALID_LINE`;
+2. lineage record: identify;
 3. roll-up record, or `type` not `assistant`: identify;
 4. `message` not an object: `INVALID_LINE`;
 5. `message.model` is `<synthetic>`: `Ignore`, with or without usage, before its `usage`, `sessionId`, `agentId` or `isSidechain` is read;
@@ -197,7 +196,7 @@ Two equal keys in separate native sessions remain separate calls. The five-tuple
 | 5 | Link a Claude child by its sidecar toolUseId to a unique Agent invocation in the candidate parent file. The directory locates the candidate. Unknown or ambiguous links leave parent null; the child's counts stand. | Count the child beneath the parent just because they share a sessionId, or attach an unmatched child on folder evidence alone. | `claude-child` |
 | 6 | Count Codex payload.usage on token_usage_record once per response_id within the child or main thread. Ignore running sums and token_count events. Multiple responses in one turn are distinct. Ignore duplicate responses only if the same identity facts and counts agree. | Double with token_count, sum cumulative totals, or collapse a turn to one response. | `codex-deltas` |
 | 7 | Join Codex model from turn_context.payload.model on payload.turn_id in the same file/thread. Backfill earlier unresolved calls when the context arrives. Use null until then; conflict on two different context models for one turn. | Leave model null or use an unverified hint, placing all tokens in the wrong model bucket. | `codex-context` |
-| 8 | Claude resume and compact lineage/boundaries do not reset identity, replay calls or contribute counts. A clear or subprocess with a different native id remains a separate file/session. NOT CONFIRMED for every resume mode: only one resume case has been observed, with no repeated call. The repeated call in the synthetic fixture is a defensive case. | Count initial calls again in a new segment. | `claude-resume` |
+| 8 | Claude resume and compact lineage/boundaries do not reset identity, replay calls or contribute counts. A clear or subprocess with a different native id remains a separate file/session. In real files, no call id has been seen again within a file across a resume or compaction record; NOT CONFIRMED for every resume mode. The repeated call in the synthetic fixture is a defensive case. | Count initial calls again in a new segment. | `claude-resume` |
 | 9 | Consume lines one at a time and advance only past complete newline-terminated lines. Leave the last fragment for the next pass, even if it parses. | Count an uncommitted line. | `partial-line` |
 | 10 | Re-ingest starts at the committed byte offset for an append. Dedup against persisted call keys, including duplicates arriving across invocations. | Start from zero and add old calls; alternatively, count a replayed call in the new suffix. | `grew-file` |
 
@@ -205,7 +204,7 @@ Claude top-level file stem agrees with record sessionId; derive key `session:<id
 
 The observed file facts for plan_read are path digest, device/inode, snapshot size and mtime, and the head/tail digests at the saved offset. Continue when identity and anchors match and size did not shrink. Refuse replacement, truncation, changed anchors and same-size changed mtime. The old snapshot may include an uncommitted fragment. Reread that fragment from the committed offset after growth. Validate descriptor/path identity and anchors at commit; if the file grew, defer new bytes beyond the snapshot. Refuse a detected rewrite. Bounded anchors do not prove identical middle bytes on every rewrite; the supported writer contract is append-only. Restore by building a new Tally database from a stable source copy. There is no automatic delete/replay. Header identity needed for an offset-zero file is decoded before accepting calls; bounded source rescans for late Claude parent evidence are metadata-only and never recount usage.
 
-**Coverage of the format notes.** Claude versions were 2.1.325 through 2.1.337. Codex versions were 0.169 through 0.172. Confidence in the counting rules is limited to those formats. **Other points not confirmed.** Only one resume case has been observed; behavior of all resume/continue forms and older clients is unknown. The meaning of attachment totalTokens is not confirmed. Whether cost-state carries totals under other keys is not confirmed; it is described as cumulative (NOT CONFIRMED). Whether null-stop Claude calls later appear with a different id, whether cache-creation buckets always add to the reported total, advisor usage and some entrypoints are not confirmed. Codex resume/fork and pre-token_usage_record coverage were not confirmed, nor was the reason for files with no deltas or whether cache-write is ever nonzero. Unknown older formats do not get a fallback counter.
+**Coverage of the format notes.** Claude versions were 2.1.325 through 2.1.337. Codex versions were 0.169 through 0.172. Confidence in the counting rules is limited to those formats. **Other points not confirmed.** The behavior of every resume/continue form and of older clients is unknown. The meaning of attachment totalTokens is not confirmed. Whether cost-state carries totals under other keys is not confirmed; it is described as cumulative (NOT CONFIRMED). Whether null-stop Claude calls later appear with a different id, whether cache-creation buckets always add to the reported total, advisor usage and some entrypoints are not confirmed. Codex resume/fork and pre-token_usage_record coverage were not confirmed, nor was the reason for files with no deltas or whether cache-write is ever nonzero. Unknown older formats do not get a fallback counter.
 
 ## Worked examples
 
@@ -304,7 +303,7 @@ Claude turn `m7`, demo-c, 2040-01-01T00:00:01.000Z, `(4, 2, 1, 3, 1)`. `session:
 {"type":"assistant","sessionId":"resume","timestamp":"2040-01-01T00:00:05.000Z","message":{"id":"m9","model":"demo-c","usage":{"input_tokens":3,"cache_read_input_tokens":1,"cache_creation_input_tokens":0,"output_tokens":2,"output_tokens_details":{"thinking_tokens":1}}}}
 ```
 
-Turns `m8` and `m9`, demo-c, 2040-01-01T00:00:01.000Z and 2040-01-01T00:00:05.000Z, `(4, 2, 1, 3, 1)` and `(3, 1, 0, 2, 1)`. `session:resume` has 2 calls and totals `(7, 3, 1, 5, 2)`. Wrong: 3 calls and `(11, 5, 2, 8, 3)` if the reader resets seen ids and counts the repeated m8 after the boundary. NOT CONFIRMED in real files: no resume or compaction has been seen to repeat an earlier call.
+Turns `m8` and `m9`, demo-c, 2040-01-01T00:00:01.000Z and 2040-01-01T00:00:05.000Z, `(4, 2, 1, 3, 1)` and `(3, 1, 0, 2, 1)`. `session:resume` has 2 calls and totals `(7, 3, 1, 5, 2)`. Wrong: 3 calls and `(11, 5, 2, 8, 3)` if the reader resets seen ids and counts the repeated m8 after the boundary. In real files, no call id has been seen again within a file across a resume or compaction record.
 
 ### partial-line
 

@@ -1,5 +1,4 @@
-"""The command, run as a user runs it: behaviour that lasts. Refusals a later task replaces are in
-test_tally_deferred_*.py, which reuse `Command` from here.
+"""The command, run as a user runs it: behaviour that lasts. Other test modules reuse `Command` from here.
 
 A command test first sees a plain input accepted, so that without the command it fails by assertion.
 """
