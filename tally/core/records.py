@@ -282,7 +282,11 @@ def _claude_counts(usage: Json) -> Counts | Error:
         usage["output_tokens"],
         details.get("thinking_tokens", 0),
     )
-    if not all(_valid_count(count) for count in counts) or counts[4] > counts[3]:
+    if not all(_valid_count(count) for count in counts):
+        return Error("INVALID_USAGE")
+    if not any(counts[:4]):
+        return (0, 0, 0, 0, 0)  # a Claude call with no tokens stores reasoning 0, whatever the file says
+    if counts[4] > counts[3]:
         return Error("INVALID_USAGE")
     return counts
 
