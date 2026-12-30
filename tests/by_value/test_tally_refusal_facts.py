@@ -78,7 +78,7 @@ class StoredMapValues(unittest.TestCase):
     def test_a_value_that_is_not_text_is_invalid_database(self):
         cases = {
             "a list": [],
-            "a raw lone surrogate in a str": {"\ud800": "demo"},
+            "a dict": {"\ud800": "demo"},
             "a str holding a raw lone surrogate": "\ud800",
             "a bytes value": b"{}",
             "None": None,

@@ -62,7 +62,7 @@ The frame defines these entry points before the local tickets extend them. Path 
 | tally/shell/ingest.py | `iter_complete_lines(handle: BinaryIO, offset: int, snapshot_end: int) -> Iterator[tuple[bytes, int]]` yields complete bytes and their next offset, with shell-owned error reporting. It stops before a final fragment, which is left for a later run. A final fragment over the line limit is refused. |
 | tally/shell/store.py | `backfill_model(connection: sqlite3.Connection, session_key: str, turn_id: str, model: str) -> int` affects only null-model Codex rows in the given session and turn, and returns the affected count. |
 
-For an existing session, the code folds the summary's unresolved_count and known-model facts from its turn rows one row at a time (`_load_summary`), with the shared core deciding each step. In the same transaction, apply backfill_model, feed its count to backfill_summary, and persist stored_model. The sessions table stores the derived model, while the transient Summary tracks unresolved calls.
+For an existing session, the code folds the summary's unresolved_count and known-model facts from its turn rows one row at a time (`_load_summary`), with the core deciding each step. In the same transaction, apply backfill_model, feed its count to backfill_summary, and persist stored_model. The sessions table stores the derived model, while the transient Summary tracks unresolved calls.
 
 ## Reason words
 

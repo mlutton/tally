@@ -111,8 +111,8 @@ def _ingest(source: str, root: str, db: str, now: str) -> int:
 
 
 def _read_stdin() -> bytes | None:
-    """The standard input bytes, or None when there is no standard input to read, when the read raises
-    `OSError`, or when the read gives nothing.
+    """The standard input bytes, or None when `sys.stdin` is None, when the read raises `OSError`, or
+    when the read returns None.
     """
     stream = sys.stdin
     if stream is None:
