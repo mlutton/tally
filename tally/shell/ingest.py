@@ -66,14 +66,15 @@ from tally.core.records import (
     decode_line,
     project_agent_invocations,
     project_record,
+    read_context_map,
     sidecar_parent_agent_id,
     sidecar_tool_use_id,
 )
 from tally.shell import store as sql
 
 ANCHOR_BYTES = 4096
-# A sidecar or parent file that is not there to be read: missing, a link, a name too long to exist, or a
-# name the filesystem encoding cannot hold.
+# The `OSError` numbers of a sidecar or parent file that is not there to be read: missing, a path step
+# that is not a folder, a link that loops, or a name too long to exist.
 ABSENT_ERRORS = (errno.ENOENT, errno.ENOTDIR, errno.ELOOP, errno.ENAMETOOLONG)
 
 
@@ -303,6 +304,7 @@ def iter_complete_lines(handle: BinaryIO, offset: int, snapshot_end: int) -> Ite
 
     No read passes the snapshot or takes more than one byte over the line limit. A final fragment is
     not yielded: reading stops before it, so it is left for a later run.
+    A final fragment over the line limit is refused.
     """
     position = offset
     while position < snapshot_end:
@@ -421,8 +423,8 @@ def _read_file(
     if saved_key is not None:
         parent_key, context_json = sql.stored_session(store, source, saved_key)
         session = _Session(saved_key, parent_key, _load_summary(store, source, saved_key))
-        for turn, model in json.loads(context_json).items():
-            contexts.add(CodexContext(turn, model))  # no backfill: the stored rows stay as they were read
+        for context in _unwrap(read_context_map(context_json)):
+            contexts.add(context)  # no backfill: the stored rows stay as they were read
     inserted = 0
     next_offset = offset
     handle.seek(offset)
