@@ -15,7 +15,7 @@ python3 -m tally.shell.cli ingest --source claude|codex --root <source-folder> -
 python3 -m tally.shell.cli quota --now <epoch seconds> < request.json
 ```
 
-`quota` says how fast a usage quota is being used up: it takes one request on standard input and prints one JSON line. `docs/spec.md`, "Quota", states the request, the reply and the refusals. A caller that depends on it pins a commit of tally and runs the command from that commit's `tally/` folder, with that folder on `PYTHONPATH`; it needs the standard library only.
+`quota` says how fast a usage quota is being used up: it takes one request on standard input and prints one JSON line. `docs/spec.md`, "Quota", states the request, the reply and the refusals. A caller that depends on it pins a commit of tally and runs the command from a copy of that commit's `tally/` folder, with the folder that holds `tally/` on `PYTHONPATH`; it needs the standard library only.
 
 `ingest` reads Claude transcripts (`<root>/<project>/*.jsonl`) or Codex rollouts (`<root>/YYYY/MM/DD/rollout-*.jsonl`) and stores one row per model call and one per session, with token counts. It also reads Claude subagent files (`agent-*.jsonl` below `<root>/<project>/<session>/subagents/`), each as its own session, and links one to its parent when its `.meta.json` sidecar names an `Agent` call the parent made.
 

@@ -13,11 +13,11 @@ MAX_REQUEST_BYTES = 33554432
 REQUEST_KEYS = {"version", "reset_seconds", "vendors"}
 VENDOR_NAMES = {"claude", "codex"}
 VENDOR_KEYS = {"used_percent", "window_minutes", "resets_at", "history"}
-READING_KEYS = ("used_percent", "window_minutes", "resets_at")
+NUMBER_KEYS = ("used_percent", "window_minutes", "resets_at")
 
 # One fixed sentence per refusal word. A request can be of the version 1 shape and still not be answerable,
 # so INVALID_REQUEST states the reason and names no fix.
-REFUSAL_FIXES = {
+REFUSAL_SENTENCES = {
     "INVALID_REQUEST": "no quota was answered; the request is not of the version 1 shape, "
     "or a number computed from it is not finite.",
     "UNKNOWN_VERSION": "no quota was answered; send a version 1 request, with version the integer 1.",
@@ -26,15 +26,13 @@ REFUSAL_FIXES = {
 
 
 def refusal_line(code: str) -> str:
-    return f"quota refused: {code}: {REFUSAL_FIXES[code]}"
+    return f"quota refused: {code}: {REFUSAL_SENTENCES[code]}"
 
 
 def _is_finite_number(value: Json) -> bool:
     """A JSON number, not a bool, that a float can hold and that is not infinite."""
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return False
     try:
-        return math.isfinite(value)
+        return quota.number(value) is not None
     except OverflowError:
         return False
 
@@ -56,7 +54,7 @@ def _is_vendor(vendor: Json) -> bool:
     return (
         isinstance(vendor, dict)
         and set(vendor) == VENDOR_KEYS
-        and all(_is_number_or_null(vendor[key]) for key in READING_KEYS)
+        and all(_is_number_or_null(vendor[key]) for key in NUMBER_KEYS)
         and _is_history(vendor["history"])
     )
 
