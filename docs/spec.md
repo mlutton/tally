@@ -6,10 +6,10 @@ The standard-library core receives plain values and returns facts, decisions or 
 
 | Core-check data key | Complete additions for this design |
 |---|---|
-| core_modules | records.py, counts.py, progress.py, identity.py, admission.py |
-| allowed_names | json: loads, JSONDecodeError. typing: NamedTuple. The shell serializes context JSON. |
-| builtins_allowed | all, any, bool, bytes, enumerate, float, int, isinstance, len, list, max, min, range, set, sorted, tuple, type. Use type only as a one-argument call. Do not use zip, sum, ord or frozenset; none is listed. |
-| Exception built-ins, in builtins_allowed | UnicodeDecodeError, ValueError, RecursionError. json.JSONDecodeError is permitted through allowed_names. |
+| core_modules | records.py, counts.py, progress.py, identity.py, admission.py, quota.py, quota_request.py |
+| allowed_names | json: loads, JSONDecodeError. math: isfinite. typing: NamedTuple. The shell serializes context JSON. |
+| builtins_allowed | abs, all, any, bool, bytes, enumerate, float, int, isinstance, len, list, max, min, range, set, sorted, tuple, type. Use type only as a one-argument call. Do not use zip, sum, ord or frozenset; none is listed. |
+| Exception built-ins, in builtins_allowed | UnicodeDecodeError, ValueError, RecursionError, OverflowError. json.JSONDecodeError is permitted through allowed_names. |
 | dunder_exceptions, private_exceptions | No additions. |
 
 **Types.** Capitalized records below are `typing.NamedTuple` classes with fields in the stated order. All value types are defined in `tally/core/records.py` and imported from their defining module by the other core modules. Zero-field variants are empty named tuples. Use ordinary type aliases, no handwritten dunders. `Source` is str (claude or codex), `Json` is recursively null, bool, int, float, str, list[Json] or dict[str, Json], `JsonObject` is dict[str, Json], and `Counts` is tuple[int, int, int, int, int] in table-column order. UTC is str in the canonical format specified below. Reason is str from the command's closed list.
@@ -460,9 +460,66 @@ Append the suffix on the same inode. The complete second snapshot is `snapshot-b
 
 Right: A writes one r9 call and the thread session with (10, 3, 0, 4, 2), model null. B inserts zero calls and backfills both model columns to demo-joined, preserving count and time. Wrong: (10, 3, 0, 4, 2) remains in the unknown-model bucket, or recounting doubles the numbers.
 
+## Quota
+
+```text
+python3 -m tally.shell.cli quota --now <epoch seconds>
+```
+
+The command says how fast a usage quota is being used up. The request is read from standard input, at most 33554432 bytes, and the reply is printed as one JSON line. `--now` is required, finite and given once; otherwise it is a usage error. The command reads no file and no clock, and `ingest` uses none of it. `tally/core/quota.py` holds the arithmetic and `tally/core/quota_request.py` reads the request and builds the reply.
+
+### Request, version 1
+
+Exactly these keys:
+
+```text
+{"version": 1, "reset_seconds": <number>,
+ "vendors": {"claude"|"codex": {"used_percent": <number|null>, "window_minutes": <number|null>,
+             "resets_at": <number|null>,
+             "history": null | [[<number|null>, <number|null>, <number|null>], ...]}}}
+```
+
+`vendors` may be empty. A history row is exactly three values: a time, the used percent and the reset time of that reading. Times are epoch seconds. A bool is not a number. Every number must be finite and convertible to a float: `1e999` and `10**400` written out are refused.
+
+### Reply, version 1
+
+`{"version": 1, "vendors": {...}}`, holding the vendors asked. Each vendor holds `elapsed_percent`, `pace`, `projected_percent`, `runs_out_at`, `verdict`, `cannot_tell` and `recent`, unrounded. When the vendor cannot be told, `cannot_tell` is the reason and the other six are null; otherwise `cannot_tell` is null. `recent` is also null when `history` is null.
+
+### Arithmetic
+
+The window starts at `resets_at` minus `window_minutes` minutes. `elapsed_percent` is the share of the window gone at `--now`, `pace` is `used_percent` divided by it, so 1.0 is an even burn, and `projected_percent` is `pace` times 100, not capped. `runs_out_at` is the time 100% is reached at the average rate since the start, and null unless `projected_percent` is above 100. `verdict` is `runs out before reset` when `projected_percent` is above 100, else `on pace` when `pace` is at least 0.9, else `under pace`.
+
+Constants: `MAX_WINDOW_MINUTES` 527040 (366 days), `MIN_ELAPSED_PERCENT` 1.0, `ON_PACE_FLOOR` 0.9, `RECENT_HOURS` 24.
+
+`cannot_tell`, in the order checked:
+
+| Reason | When |
+|---|---|
+| the used percent is missing or outside 0 to 100 | `used_percent` is null or outside 0 to 100 |
+| the window length is missing or outside 1 minute to a year | `window_minutes` is null, below 1 or above `MAX_WINDOW_MINUTES` |
+| the reset time is missing | `resets_at` is null |
+| the reading's window has already reset | `--now` is at or after `resets_at` |
+| now is before the window's start | `--now` is before the start |
+| less than 1% of the window has gone | below `MIN_ELAPSED_PERCENT` |
+
+`recent` is the rate from the history rows whose time is within the last `RECENT_HOURS` hours up to `--now`, whose used percent is 0 to 100 and whose reset time is within `reset_seconds` of `resets_at`. It is `{"points", "span_hours", "projected_percent", "cannot_tell": null}`: the points used between the earliest and newest of those rows, their distance in hours, and the used percent at the reset at that rate from the newest row, not capped. Otherwise it is `{"cannot_tell": <reason>}`: `fewer than two readings in the last 24 hours`, `the kept readings are at one time` or `the percentage fell inside the window`.
+
+### Refusals and exit codes
+
+A refusal exits 1, prints nothing on standard output and one line on standard error, `quota refused: <WORD>: <fix>`, with a fixed sentence per word. The checks run in this order:
+
+| Word | When |
+|---|---|
+| `LIMIT` | the request is over 33554432 bytes |
+| `INVALID_REQUEST` | not JSON, a duplicate key, a NaN or Infinity literal, not an object, or other top-level keys than the three |
+| `UNKNOWN_VERSION` | `version` is not the integer 1 |
+| `INVALID_REQUEST` | anything else: a missing or extra key, a wrong type, a history row that is not three values, another vendor name, a number that is not finite or is too large for a float, or a computed result that holds a number that is not finite |
+
+Exit 0: answered, a vendor with `cannot_tell` included. Exit 2: usage.
+
 ## Out of scope
 
-Message text, content snippets, attachments as stored data, tool-call or tool-result rows, cwd/project/branch, lane/role, quota and cost estimates, dashboards, key management, live source mutation, existing database migration, retroactive old-log format support, model/harness setup, scheduling, using Shuttle as a builder harness, and any publishing or production rollout.
+Message text, content snippets, attachments as stored data, tool-call or tool-result rows, cwd/project/branch, lane/role, cost estimates, dashboards, key management, live source mutation, existing database migration, retroactive old-log format support, model/harness setup, scheduling, using Shuttle as a builder harness, and any publishing or production rollout.
 
 ## Repository and review
 

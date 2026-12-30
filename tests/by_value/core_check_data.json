@@ -7,7 +7,9 @@
     "counts.py",
     "progress.py",
     "identity.py",
-    "admission.py"
+    "admission.py",
+    "quota.py",
+    "quota_request.py"
   ],
   "allowed_names": {
     "collections.abc": [
@@ -17,14 +19,19 @@
       "loads",
       "JSONDecodeError"
     ],
+    "math": [
+      "isfinite"
+    ],
     "typing": [
       "NamedTuple"
     ]
   },
   "builtins_allowed": [
+    "OverflowError",
     "RecursionError",
     "UnicodeDecodeError",
     "ValueError",
+    "abs",
     "all",
     "any",
     "bool",
