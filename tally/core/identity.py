@@ -7,6 +7,7 @@ from tally.core.records import (
     Error,
     IdentityFacts,
     Insert,
+    Json,
     Layout,
     SessionIdentity,
     Skip,
@@ -70,6 +71,23 @@ def session_folder_level(folder_names: tuple[str, ...], session: str) -> int | N
         if folder_names[level] == session and folder_names[level - 1] == "subagents":
             return level
     return None
+
+
+def claude_parent_layout(layout: Layout, parent_agent_id: Json) -> Layout | None:
+    """The one file that may hold the call of a Claude child's parent, or None when no file is a candidate.
+
+    With no parentAgentId (absent or null), the session's main file. With one that is a valid value, holds
+    no "/" and is not the child's own agent id, the file of that agent in the child's own folder. There is
+    no fall back to the main file, and a session folder name that is not a valid value gives no candidate.
+    """
+    session = layout.parent_folder_id
+    if not valid_text(session):
+        return None
+    if parent_agent_id is None:
+        return Layout("claude_main", session, None, None)
+    if not valid_text(parent_agent_id) or "/" in parent_agent_id or parent_agent_id == layout.agent_stem_id:
+        return None
+    return Layout("claude_child", f"agent-{parent_agent_id}", session, parent_agent_id)
 
 
 def claude_parent(

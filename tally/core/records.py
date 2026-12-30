@@ -430,6 +430,11 @@ def sidecar_tool_use_id(sidecar: JsonObject) -> str | None:
     return tool_use_id if isinstance(tool_use_id, str) else None
 
 
+def sidecar_parent_agent_id(sidecar: JsonObject) -> Json:
+    """The `parentAgentId` of a child's sidecar, as written; None when it is absent or null."""
+    return sidecar.get("parentAgentId")
+
+
 def project_agent_invocations(record: JsonObject) -> tuple[AgentInvocation, ...] | Error:
     """The `Agent` tool uses of an assistant record that names its message id, in order. Other records and
     blocks add nothing.

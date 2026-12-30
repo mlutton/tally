@@ -23,6 +23,7 @@ from tally.core.identity import (
     agree_session,
     claim_session,
     claude_parent,
+    claude_parent_layout,
     join_model,
     session_folder_level,
     session_identity,
@@ -52,6 +53,7 @@ from tally.core.records import (
     IdentityFacts,
     Ignore,
     Insert,
+    JsonObject,
     Layout,
     ObservedFile,
     Reason,
@@ -64,12 +66,14 @@ from tally.core.records import (
     decode_line,
     project_agent_invocations,
     project_record,
+    sidecar_parent_agent_id,
     sidecar_tool_use_id,
 )
 from tally.shell import store as sql
 
 ANCHOR_BYTES = 4096
-# A sidecar or parent file that is not there to be read: missing, a link, or a name too long to exist.
+# A sidecar or parent file that is not there to be read: missing, a link, a name too long to exist, or a
+# name the filesystem encoding cannot hold.
 ABSENT_ERRORS = (errno.ENOENT, errno.ENOTDIR, errno.ELOOP, errno.ENAMETOOLONG)
 
 
@@ -217,7 +221,9 @@ def _codex_rollouts(root: Path) -> Iterator[tuple[Path, Layout]]:
 
 
 def _open_if_regular(path: Path) -> BinaryIO | None:
-    """The open file at `path`, or None when no regular file is there. Any other `OSError` is raised."""
+    """The open file at `path`, or None when no regular file is there or the name is one the filesystem
+    encoding cannot hold, which names no file. Any other `OSError` is raised.
+    """
     try:
         if not stat.S_ISREG(os.lstat(path).st_mode):
             return None
@@ -226,10 +232,12 @@ def _open_if_regular(path: Path) -> BinaryIO | None:
         if error.errno in ABSENT_ERRORS:
             return None
         raise
+    except UnicodeEncodeError:
+        return None  # a name the filesystem encoding cannot hold names no file
 
 
-def _read_sidecar(source_file: Path) -> str | None:
-    """The `toolUseId` text of the child's sidecar, or None when the sidecar gives none."""
+def _read_sidecar(source_file: Path) -> JsonObject | None:
+    """The decoded sidecar of the child, or None when no readable sidecar file is there."""
     handle = _open_if_regular(source_file.with_name(source_file.name.removesuffix(".jsonl") + ".meta.json"))
     if handle is None:
         return None
@@ -240,7 +248,7 @@ def _read_sidecar(source_file: Path) -> str | None:
     sidecar = decode_line(data)
     if isinstance(sidecar, Error):
         return None
-    return sidecar_tool_use_id(sidecar)
+    return sidecar
 
 
 def _agent_invocations(parent_file: Path) -> tuple[AgentInvocation, ...]:
@@ -262,22 +270,32 @@ def read_claude_parent(
 ) -> str | None:
     """The key of the parent of a Claude child, or None when no link is known.
 
-    `scans` keeps each parent file's invocations, so one dict reads a parent file at most once.
+    The candidate is the core's: the session's main file, or the file the sidecar's `parentAgentId` names
+    in the child's own folder. `scans` keeps each parent file's invocations, so one dict reads a parent
+    file at most once.
     """
-    tool_use_id = _read_sidecar(source_file)
+    sidecar = _read_sidecar(source_file)
+    if sidecar is None:
+        return None
+    tool_use_id = sidecar_tool_use_id(sidecar)
     if tool_use_id is None:
+        return None
+    candidate = claude_parent_layout(layout, sidecar_parent_agent_id(sidecar))
+    if candidate is None:
         return None
     level = session_folder_level(tuple(folder.name for folder in source_file.parents), layout.parent_folder_id)
     if level is None:
         return None
     session_folder = source_file.parents[level]
-    parent_file = session_folder.with_name(session_folder.name + ".jsonl")
+    if candidate.kind == "claude_main":
+        parent_file = session_folder.with_name(candidate.file_stem + ".jsonl")
+    else:
+        parent_file = source_file.with_name(candidate.file_stem + ".jsonl")
     if parent_file not in scans:
         scans[parent_file] = _agent_invocations(parent_file)
-    main = Layout("claude_main", session_folder.name, None, None)
-    facts = IdentityFacts(session_folder.name, None, None, False, None)
-    candidate = _unwrap(session_identity("claude", main, facts)).key
-    return claude_parent(candidate, tool_use_id, scans[parent_file])
+    facts = IdentityFacts(layout.parent_folder_id, None, None, False, None)
+    key = _unwrap(session_identity("claude", candidate, facts)).key
+    return claude_parent(key, tool_use_id, scans[parent_file])
 
 
 def iter_complete_lines(handle: BinaryIO, offset: int, snapshot_end: int) -> Iterator[tuple[bytes, int]]:
