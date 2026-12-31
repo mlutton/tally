@@ -4,6 +4,7 @@
 # exits 3); run it from anywhere.
 #
 # Stages, in order, stopping at the first that fails:
+#   lint     checks/check_lint.py with Ruff, once per invocation
 #   imports  tests/by_value/test_every_import_resolves.py alone: every module under tally/
 #            imports, and every import written inside a function resolves
 #   core     tests/by_value/test_the_core_has_no_effects.py alone (the shared check; tally's data
@@ -22,8 +23,8 @@
 # TALLY_CHECK_ONE_PYTHON=1 (the hosted job, one per version) runs only $PYTHON, whose version
 # must then be in the file, and a line says the other versions were not run.
 #
-# Needs every listed Python (PYTHON overrides python3 for the first pass), sh and coreutils; uv
-# only to find an interpreter that is not on PATH; no network.
+# Needs every listed Python (PYTHON overrides python3 for the first pass), sh, coreutils, git
+# and Ruff 0.14.10 (via RUFF or PATH); uv only to find an interpreter that is not on PATH; no network.
 #
 # A test stage that ran no tests (no "Ran N tests" line, or N of 0) fails. Python's unittest
 # exits 5 after running nothing; this line does not rest on that.
@@ -34,8 +35,8 @@
 #   0  every stage passed
 #   1  a stage failed (the last line names it)
 #   2  the check could not run (a limit cannot be set, Python is under 3.12, no timeout, no
-#      version list, a listed Python is missing, or in one-version mode $PYTHON is not listed); one
-#      line says why
+#      version list, a listed Python is missing, in one-version mode $PYTHON is not listed,
+#      or lint could not run); one line says why
 #   3  an argument was given
 
 BUDGET_SECONDS=300
@@ -121,6 +122,21 @@ stage() {
     fi
     exit 1
 }
+
+(
+    ulimit -f "$FILE_BLOCKS" && ulimit -v "$ADDRESS_KB" || exit 125
+    exec timeout "$BUDGET_SECONDS" "$PYTHON" -B checks/check_lint.py
+) >"$output" 2>&1
+case $? in
+    0) echo "lint: passed" ;;
+    2) IFS= read -r reason < "$output"
+       printf 'check: could not run: lint: %s\n' "${reason#ruff: could not run: }" >&2
+       exit 2 ;;
+    *) echo "lint: failed"
+       cat "$output" >&2
+       echo "check: failed: lint"
+       exit 1 ;;
+esac
 
 stage imports discover -s tests/by_value -p test_every_import_resolves.py
 stage core discover -s tests/by_value -p test_the_core_has_no_effects.py
