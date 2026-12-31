@@ -47,8 +47,11 @@ class CheckCommand(unittest.TestCase):
             "PATH": path or os.environ["PATH"], "PYTHON": sys.executable,
             "TMPDIR": self.tmp.name,
         }
-        if ruff is not None or "RUFF" in os.environ:
-            env["RUFF"] = ruff if ruff is not None else os.environ["RUFF"]
+        if ruff is not None:
+            env["RUFF"] = ruff
+        elif "RUFF" in os.environ:
+            # The copy runs from its own folder, where a relative RUFF would name nothing.
+            env["RUFF"] = str(ROOT / os.environ["RUFF"])
         if one_python:
             env["TALLY_CHECK_ONE_PYTHON"] = "1"
         return subprocess.run(
