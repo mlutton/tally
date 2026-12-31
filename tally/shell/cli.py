@@ -110,9 +110,21 @@ def _ingest(source: str, root: str, db: str, now: str) -> int:
     return 0
 
 
+def _read_stdin() -> bytes | None:
+    """The standard input bytes, or None when `sys.stdin` is None, when the read raises `OSError`, or
+    when the read returns None.
+    """
+    stream = sys.stdin
+    if stream is None:
+        return None
+    try:
+        return stream.buffer.read(quota_request.MAX_REQUEST_BYTES + 1)  # one more byte shows it is over
+    except OSError:
+        return None
+
+
 def _quota(now: float) -> int:
-    data = sys.stdin.buffer.read(quota_request.MAX_REQUEST_BYTES + 1)  # one more byte shows it is over
-    answer = quota_request.reply(data, now)
+    answer = quota_request.reply(_read_stdin(), now)
     if isinstance(answer, Error):
         print(quota_request.refusal_line(answer.code), file=sys.stderr)
         return 1

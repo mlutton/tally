@@ -18,6 +18,7 @@ NUMBER_KEYS = ("used_percent", "window_minutes", "resets_at")
 # One fixed sentence per refusal word. A request can be of the version 1 shape and still not be answerable,
 # so INVALID_REQUEST states the reason and names no fix.
 REFUSAL_SENTENCES = {
+    "IO_ERROR": "no quota was answered; the request could not be read from standard input.",
     "INVALID_REQUEST": "no quota was answered; the request is not of the version 1 shape, "
     "or a number computed from it is not finite.",
     "UNKNOWN_VERSION": "no quota was answered; send a version 1 request, with version the integer 1.",
@@ -74,9 +75,12 @@ def _is_all_finite(value: Json) -> bool:
     return not isinstance(value, float) or math.isfinite(value)
 
 
-def reply(data: bytes, now: float) -> JsonObject | Error:
+def reply(data: bytes | None, now: float) -> JsonObject | Error:
     """The reply to one request at `now` (epoch seconds), or the refusal word. The checks run in the order
-    LIMIT, not a JSON object with the request's three keys, UNKNOWN_VERSION, anything else."""
+    IO_ERROR when the request could not be read, LIMIT, not a JSON object with the request's three keys,
+    UNKNOWN_VERSION, anything else."""
+    if data is None:
+        return Error("IO_ERROR")
     if len(data) > MAX_REQUEST_BYTES:
         return Error("LIMIT")
     request = decode_line(data)

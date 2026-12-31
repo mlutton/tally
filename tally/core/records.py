@@ -285,7 +285,7 @@ def _claude_counts(usage: Json) -> Counts | Error:
     if not all(_valid_count(count) for count in counts):
         return Error("INVALID_USAGE")
     if not any(counts[:4]):
-        return (0, 0, 0, 0, 0)  # a Claude call with no tokens stores reasoning 0, whatever the file says
+        return (0, 0, 0, 0, 0)  # a Claude call with no tokens stores reasoning 0, whatever valid count the file gives
     if counts[4] > counts[3]:
         return Error("INVALID_USAGE")
     return counts
@@ -386,6 +386,29 @@ def _codex_context(record: JsonObject) -> CodexContext | Error:
     if not valid_text(turn) or not valid_text(model) or model == MIXED_MODEL:
         return Error("INVALID_LINE")
     return CodexContext(turn, model)
+
+
+def read_context_map(stored: Json) -> tuple[CodexContext, ...] | Error:
+    """The one reader of the stored turn map. It accepts text that `decode_line` reads as a JSON object
+    whose every key passes `valid_text` and whose every value passes `valid_text` and is not `<mixed>`, and
+    gives one `CodexContext` per entry in the text's order. Anything else, a value that is not a `str`
+    included, is `Error("INVALID_DATABASE")`. It never raises.
+    """
+    if not isinstance(stored, str):
+        return Error("INVALID_DATABASE")
+    try:
+        encoded = stored.encode("utf-8")
+    except ValueError:  # a lone surrogate does not encode
+        return Error("INVALID_DATABASE")
+    decoded = decode_line(encoded)
+    if isinstance(decoded, Error):
+        return Error("INVALID_DATABASE")
+    found = []
+    for turn, model in decoded.items():
+        if not valid_text(turn) or not valid_text(model) or model == MIXED_MODEL:
+            return Error("INVALID_DATABASE")
+        found.append(CodexContext(turn, model))
+    return tuple(found)
 
 
 def _project_codex(record: JsonObject) -> Ignore | Session | CodexContext | CodexCall | Error:
