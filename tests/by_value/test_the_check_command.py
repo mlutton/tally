@@ -20,10 +20,10 @@ ROOT = Path(__file__).resolve().parents[2]
 MINE = "%d.%d" % sys.version_info[:2]
 
 
-def ruff_for_the_copy(environ, on_path, root):
-    """The Ruff a copy is given, as an absolute path: `RUFF` when set, else the one found on
-    `PATH`. The copy runs from its own folder, where a relative name would find nothing."""
-    found = environ.get("RUFF", on_path)
+def ruff_for_the_copy(named, on_path, root):
+    """The Ruff a copy is given, as an absolute path: `named` (`RUFF`) when set, else `on_path`,
+    the one found on `PATH`. The copy runs from its own folder, where a relative name would find nothing."""
+    found = on_path if named is None else named
     return str(root / found) if found else ""
 
 
@@ -54,7 +54,7 @@ class CheckCommand(unittest.TestCase):
             "PATH": path or os.environ["PATH"], "PYTHON": sys.executable,
             "TMPDIR": self.tmp.name,
         }
-        env["RUFF"] = ruff if ruff is not None else ruff_for_the_copy(os.environ, shutil.which("ruff"), ROOT)
+        env["RUFF"] = ruff if ruff is not None else ruff_for_the_copy(os.environ.get("RUFF"), shutil.which("ruff"), ROOT)
         if one_python:
             env["TALLY_CHECK_ONE_PYTHON"] = "1"
         return subprocess.run(
@@ -171,16 +171,16 @@ class CheckCommand(unittest.TestCase):
 
 class TheCopyIsGivenAnAbsoluteRuff(unittest.TestCase):
     def test_each_way_of_naming_ruff(self):
-        for environ, on_path, given in (
-            ({"RUFF": "/opt/ruff"}, None, "/opt/ruff"),
-            ({"RUFF": "bin/ruff"}, None, "/repo/bin/ruff"),
-            ({}, "/opt/ruff", "/opt/ruff"),
-            ({}, "bin/ruff", "/repo/bin/ruff"),
-            ({"RUFF": ""}, "/opt/ruff", ""),
-            ({}, None, ""),
+        for named, on_path, given in (
+            ("/opt/ruff", None, "/opt/ruff"),
+            ("bin/ruff", None, "/repo/bin/ruff"),
+            (None, "/opt/ruff", "/opt/ruff"),
+            (None, "bin/ruff", "/repo/bin/ruff"),
+            ("", "/opt/ruff", ""),
+            (None, None, ""),
         ):
-            with self.subTest(environ=environ, on_path=on_path):
-                self.assertEqual(ruff_for_the_copy(environ, on_path, Path("/repo")), given)
+            with self.subTest(named=named, on_path=on_path):
+                self.assertEqual(ruff_for_the_copy(named, on_path, Path("/repo")), given)
 
 
 class CheckWorkflow(unittest.TestCase):
