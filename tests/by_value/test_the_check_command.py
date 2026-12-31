@@ -20,6 +20,13 @@ ROOT = Path(__file__).resolve().parents[2]
 MINE = "%d.%d" % sys.version_info[:2]
 
 
+def ruff_for_the_copy(environ, on_path, root):
+    """The Ruff a copy is given, as an absolute path: `RUFF` when set, else the one found on
+    `PATH`. The copy runs from its own folder, where a relative name would find nothing."""
+    found = environ.get("RUFF", on_path)
+    return str(root / found) if found else ""
+
+
 class CheckCommand(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -47,11 +54,7 @@ class CheckCommand(unittest.TestCase):
             "PATH": path or os.environ["PATH"], "PYTHON": sys.executable,
             "TMPDIR": self.tmp.name,
         }
-        if ruff is not None:
-            env["RUFF"] = ruff
-        elif "RUFF" in os.environ:
-            # The copy runs from its own folder, where a relative RUFF would name nothing.
-            env["RUFF"] = str(ROOT / os.environ["RUFF"])
+        env["RUFF"] = ruff if ruff is not None else ruff_for_the_copy(os.environ, shutil.which("ruff"), ROOT)
         if one_python:
             env["TALLY_CHECK_ONE_PYTHON"] = "1"
         return subprocess.run(
@@ -164,6 +167,20 @@ class CheckCommand(unittest.TestCase):
         done = self.run_check()
         self.assertEqual(done.returncode, 2, done.stdout)
         self.assertIn("does not list", done.stdout)
+
+
+class TheCopyIsGivenAnAbsoluteRuff(unittest.TestCase):
+    def test_each_way_of_naming_ruff(self):
+        for environ, on_path, given in (
+            ({"RUFF": "/opt/ruff"}, None, "/opt/ruff"),
+            ({"RUFF": "bin/ruff"}, None, "/repo/bin/ruff"),
+            ({}, "/opt/ruff", "/opt/ruff"),
+            ({}, "bin/ruff", "/repo/bin/ruff"),
+            ({"RUFF": ""}, "/opt/ruff", ""),
+            ({}, None, ""),
+        ):
+            with self.subTest(environ=environ, on_path=on_path):
+                self.assertEqual(ruff_for_the_copy(environ, on_path, Path("/repo")), given)
 
 
 class CheckWorkflow(unittest.TestCase):
