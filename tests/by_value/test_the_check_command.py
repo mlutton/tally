@@ -1,8 +1,9 @@
 """`checks/all.sh` on a copy of the repository in a temporary folder: a stage that runs no tests
 fails with its name (whatever unittest itself exits with), an argument is
-refused, each listed Python gets a pass and a missing one is never skipped. The copy holds only
-the package, the tests and the script, so it is small. The last class reads the real repository:
-the workflow, the version list and the stated minimum agree."""
+refused, each listed Python gets a pass and a missing one is never skipped. Lint runs first and
+stops the check on a break or a missing Ruff. The copy holds only the package, the tests, the script
+and the lint settings, so it is small. The last classes read the real repository: the workflow, the
+development requirements, the version list and the stated minimum agree."""
 
 import os
 import re
@@ -13,8 +14,17 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from tally.core import environment
+
 ROOT = Path(__file__).resolve().parents[2]
 MINE = "%d.%d" % sys.version_info[:2]
+
+
+def ruff_for_the_copy(named, on_path, root):
+    """The Ruff a copy is given, as an absolute path: `named` (`RUFF`) when set, else `on_path`,
+    the one found on `PATH`. The copy runs from its own folder, where a relative name would find nothing."""
+    found = on_path if named is None else named
+    return str(root / found) if found else ""
 
 
 class CheckCommand(unittest.TestCase):
@@ -23,22 +33,53 @@ class CheckCommand(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.copy = Path(self.tmp.name) / "copy"
         self.copy.mkdir()
+        self.assertTrue((ROOT / "checks" / "check_lint.py").is_file(), "checks/check_lint.py is missing")
         ignore = shutil.ignore_patterns("__pycache__")
         for name in ("tally", "tests", "checks"):
             shutil.copytree(ROOT / name, self.copy / name, ignore=ignore)
+        settings = ROOT / "ruff-shared.toml"
+        self.assertTrue(settings.is_file(), "ruff-shared.toml is missing")
+        shutil.copyfile(settings, self.copy / settings.name)
+        subprocess.run(
+            ["git", "init", "--quiet"], cwd=self.copy,
+            env=environment.git_environment(os.environ, os.devnull), check=True,
+        )
         # The copy must not hold this file: a stage that ran the whole suite there would run it again.
         (self.copy / "tests" / "by_value" / Path(__file__).name).unlink()
         # The running Python need not be one the repository lists.
         self.list_versions(MINE)
 
-    def run_check(self, *args, one_python=True, path=None):
-        env = {"PATH": path or os.environ["PATH"], "PYTHON": sys.executable}
+    def run_check(self, *args, one_python=True, path=None, ruff=None):
+        env = {
+            "PATH": path or os.environ["PATH"], "PYTHON": sys.executable,
+            "TMPDIR": self.tmp.name,
+        }
+        env["RUFF"] = ruff if ruff is not None else ruff_for_the_copy(os.environ.get("RUFF"), shutil.which("ruff"), ROOT)
         if one_python:
             env["TALLY_CHECK_ONE_PYTHON"] = "1"
         return subprocess.run(
             [str(self.copy / "checks" / "all.sh"), *args], cwd=self.copy, env=env, text=True,
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         )
+
+    def test_a_lint_break_fails_the_lint_stage(self):
+        self.small_suite("pass")
+        (self.copy / "planted.py").write_text(
+            '"""A planted lint break."""\nimport subprocess\n'
+            'subprocess.run(["echo"], shell=True, env={})\n'
+        )
+        done = self.run_check()
+        self.assertEqual(done.returncode, 1, done.stdout)
+        lines = done.stdout.splitlines()
+        self.assertEqual(lines[0], "lint: failed")
+        self.assertIn("S602", done.stdout)
+        self.assertEqual(lines[-1], "check: failed: lint")
+
+    def test_a_missing_ruff_stops_the_check_with_exit_2(self):
+        self.small_suite("pass")
+        done = self.run_check(ruff=str(self.copy / "missing-ruff"))
+        self.assertEqual(done.returncode, 2, done.stdout)
+        self.assertRegex(done.stdout, r"\Acheck: could not run: lint: .+\n\Z")
 
     def test_a_core_check_file_that_is_not_found_fails_the_core_stage(self):
         tests = self.copy / "tests" / "by_value"
@@ -63,7 +104,7 @@ class CheckCommand(unittest.TestCase):
         tests.mkdir()
         for name in ("test_every_import_resolves.py", "test_the_core_has_no_effects.py"):
             (tests / name).write_text(
-                "import os, unittest\n\n\nclass T(unittest.TestCase):\n"
+                '"""A stand-in test stage."""\nimport os, unittest\n\n\nclass T(unittest.TestCase):\n'
                 f"    def test_it(self):\n        {body}\n"
             )
 
@@ -86,6 +127,9 @@ class CheckCommand(unittest.TestCase):
         self.stand_in("3.98")
         done = self.run_check(one_python=False, path=self.stand_in("3.99"))
         self.assertEqual(done.returncode, 0, done.stdout)
+        self.assertEqual(done.stdout.splitlines().count("lint: passed"), 1)
+        self.assertEqual(done.stdout.splitlines()[0], "lint: passed")
+        self.assertEqual(done.stdout.splitlines()[-1], "check: passed")
         self.assertIn("tests on 3.98: passed", done.stdout)
         self.assertIn("tests on 3.99: passed", done.stdout)
         self.assertNotIn(f"tests on {MINE}", done.stdout)
@@ -123,6 +167,33 @@ class CheckCommand(unittest.TestCase):
         done = self.run_check()
         self.assertEqual(done.returncode, 2, done.stdout)
         self.assertIn("does not list", done.stdout)
+
+
+class TheCopyIsGivenAnAbsoluteRuff(unittest.TestCase):
+    def test_each_way_of_naming_ruff(self):
+        for named, on_path, given in (
+            ("/opt/ruff", None, "/opt/ruff"),
+            ("bin/ruff", None, "/repo/bin/ruff"),
+            (None, "/opt/ruff", "/opt/ruff"),
+            (None, "bin/ruff", "/repo/bin/ruff"),
+            ("", "/opt/ruff", ""),
+            (None, None, ""),
+        ):
+            with self.subTest(named=named, on_path=on_path):
+                self.assertEqual(ruff_for_the_copy(named, on_path, Path("/repo")), given)
+
+
+class CheckWorkflow(unittest.TestCase):
+    def test_the_workflow_installs_pinned_ruff_before_the_check(self):
+        requirements = ROOT / "requirements-dev.txt"
+        self.assertTrue(requirements.is_file())
+        self.assertIn("ruff==0.14.10", requirements.read_text().splitlines())
+        workflow = (ROOT / ".github" / "workflows" / "check.yml").read_text()
+        self.assertRegex(
+            workflow,
+            r"(?ms)^ +run: python -m pip install -r requirements-dev\.txt\n"
+            r".*^ +run: \./checks/all\.sh$",
+        )
 
 
 class OnePlaceNamesTheVersions(unittest.TestCase):

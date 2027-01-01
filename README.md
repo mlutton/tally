@@ -30,15 +30,17 @@ Success prints one JSON line with `files`, `inserted_turns` and `pending_files`.
 
 ## Checking a change
 
-Python 3.12 or later, standard library only. The supported versions, 3.12, 3.13 and 3.14, are listed in `checks/python-versions`.
+Python 3.12 or later. Tally itself uses the standard library only. The supported versions, 3.12, 3.13 and 3.14, are listed in `checks/python-versions`.
+
+The check also needs Git and Ruff 0.14.10, pinned in `requirements-dev.txt`. It finds Ruff through `RUFF` or `PATH`. The copies `checks/check_lint.py` and `ruff-shared.toml` are changed in Reed.
 
 ```
 ./checks/all.sh
 ```
 
-The stages, in order: `imports` (every module imports, and every import written inside a function resolves), `core` (the shared core check), `tests` (the whole suite, `python3 -m unittest discover -s tests/by_value`), then `tests on X.Y` for each other listed version. Every listed version must be installed: `pythonX.Y` on `PATH`, or one that `uv python find` finds (`uv python install X.Y`). Exit 0 means it passed, 1 that a stage failed, 2 that it could not run, 3 that an argument was given. The hosted job (`.github/workflows/check.yml`) runs the same file for every pull request, one job per listed version.
+The stages, in order: `lint` (Ruff, once), `imports` (every module imports, and every import written inside a function resolves), `core` (the shared core check), `tests` (the whole suite, `python3 -m unittest discover -s tests/by_value`), then `tests on X.Y` for each other listed version. Every listed version must be installed: `pythonX.Y` on `PATH`, or one that `uv python find` finds (`uv python install X.Y`). Exit 0 means it passed, 1 that a stage failed, 2 that it could not run, 3 that an argument was given. The hosted job (`.github/workflows/check.yml`) installs the pinned Ruff and runs the same file for every pull request, one job per listed version.
 
-Each stage runs under a file-size limit of 200,000 blocks, an address-space limit of 4,000,000 KB and a 300-second timeout, so a runaway test is stopped instead of using up the machine's memory.
+Each stage runs under a file-size limit of 200,000 blocks (512 bytes each under `sh`), an address-space limit of 4,000,000 KB and a 300-second timeout, so a runaway test is stopped instead of using up the machine's memory.
 
 The tests alone: `python3 -m unittest discover -s tests/by_value`.
 
