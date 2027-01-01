@@ -19,7 +19,8 @@ MAX_TEXT_BYTES = 256
 MIXED_MODEL = "<mixed>"
 SYNTHETIC_MODEL = "<synthetic>"
 
-# One fixed sentence per reason word: what was not done, and what would fix it.
+# One fixed sentence per reason word: what was not done, and what would fix it where a fix is known to
+# work, else the reason.
 REFUSAL_FIXES = {
     "INVALID_SOURCE": "nothing was ingested; use --source claude and a root that is a real folder, not a link.",
     "INVALID_DATABASE": "nothing more was stored; name a new database path, or a tally database, outside the source root.",
@@ -29,7 +30,11 @@ REFUSAL_FIXES = {
     "INVALID_IDENTITY": "the file was not stored; keep one file per session, with session ids that match its name.",
     "INVALID_USAGE": "the file was not stored; leave out the file whose token counts are not valid.",
     "CONFLICT": "the file was not stored; leave out the file that repeats a message id.",
-    "LIMIT": "the file was not stored; leave out the file with a line over 8388608 bytes or a turn map over 4194304 bytes.",
+    "LIMIT": "the file was not stored; a line is over 8388608 bytes, a turn map over 4194304 bytes, "
+    "or a compressed file over 268435456 bytes unpacked.",
+    "NEEDS_ZSTD": "the compressed file was not stored; run tally with Python 3.14 or later built with zstd.",
+    "INVALID_COMPRESSION": "the compressed file was not stored; it cannot be unpacked to its end: "
+    "it is damaged, cut short, empty or not zstd data.",
 }
 
 
@@ -116,6 +121,11 @@ class AgentInvocation(NamedTuple):
     message_id: str
 
 
+class DayFolder(NamedTuple):
+    sessions: tuple[tuple[str, str], ...]  # (plain name, name of the form to read), by plain name
+    unread: tuple[str, ...]
+
+
 class Layout(NamedTuple):
     kind: str
     file_stem: str
@@ -182,6 +192,34 @@ class DatabaseFacts(NamedTuple):
 def refusal_line(code: Reason, ordinal: int) -> str:
     """The one line a refused command prints. It holds no path, record or raw value."""
     return f"ingest refused: {code} file={ordinal}: {REFUSAL_FIXES[code]}"
+
+
+def plain_name(name: str) -> str:
+    """The name a Codex session file is known by, whichever form it is in."""
+    return name.removesuffix(".zst") if name.endswith(".jsonl.zst") else name
+
+
+def other_form(name: str) -> str:
+    """The name of the same session file in its other form."""
+    return name.removesuffix(".zst") if name.endswith(".jsonl.zst") else name + ".zst"
+
+
+def read_day_folder(names: list[str]) -> DayFolder:
+    """The session files among the regular files of one day folder, and the rollout files of a form that
+    is not read. The one reader of rollout file names. Where both forms are there, the plain one is read.
+    """
+    forms = {}
+    unread = []
+    for name in names:
+        if not name.startswith("rollout-"):
+            continue
+        if name.endswith(".jsonl"):
+            forms[name] = name
+        elif name.endswith(".jsonl.zst"):
+            forms.setdefault(plain_name(name), name)
+        elif ".jsonl." in name:
+            unread.append(name)
+    return DayFolder(tuple(sorted(forms.items())), tuple(sorted(unread)))
 
 
 def json_object(pairs: list[tuple[str, Json]]) -> JsonObject:

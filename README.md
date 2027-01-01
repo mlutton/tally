@@ -21,6 +21,8 @@ python3 -m tally.shell.cli quota --now <epoch seconds> < request.json
 
 The database is a SQLite file with two tables, `sessions` and `turns`. The command creates it when the path names nothing; an existing file must be a tally database of this version, and the path must not be under `--root`. Running again reads what was appended to a file since the last run.
 
+Compressed Codex files (`.jsonl.zst`) are read too, and need Python 3.14 or later built with zstd.
+
 Success prints one JSON line with `files`, `inserted_turns` and `pending_files`. A refusal stops the run at the first file it cannot count; files stored before it stay stored. Claude resume and compaction records add no call and no tokens. `docs/spec.md` has the refusal words, the counting rules and, under "Command", which described behaviour is built.
 
 ## Layout
