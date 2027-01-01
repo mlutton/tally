@@ -7,6 +7,7 @@ or `sqlite3.Error` is left to the command. See docs/spec.md, "Shell interfaces".
 
 import errno
 import hashlib
+import io
 import json
 import os
 import sqlite3
@@ -31,12 +32,14 @@ from tally.core.identity import (
 )
 from tally.core.progress import (
     MAX_LINE_BYTES,
+    MAX_UNPACKED_BYTES,
     context_limit,
     has_fragment,
     line_limit,
     line_progress,
     nothing_appended,
     plan_read,
+    unpacked_limit,
 )
 from tally.core.records import (
     UTC,
@@ -64,13 +67,21 @@ from tally.core.records import (
     StopBeforeLine,
     Summary,
     decode_line,
+    other_form,
+    plain_name,
     project_agent_invocations,
     project_record,
     read_context_map,
+    read_day_folder,
     sidecar_parent_agent_id,
     sidecar_tool_use_id,
 )
 from tally.shell import store as sql
+
+try:
+    from compression import zstd  # Python 3.14 and later, built with zstd
+except ImportError:
+    zstd = None
 
 ANCHOR_BYTES = 4096
 # The `OSError` numbers of a sidecar or parent file that is not there to be read: missing, a path step
@@ -142,16 +153,20 @@ def database_facts(target: str, root: str) -> DatabaseFacts:
     return DatabaseFacts(True, stat.S_ISLNK(mode), under_root, header)
 
 
-def discover_files(root: Path, source: Source) -> Iterator[tuple[Path, Layout]]:
+def discover_files(
+    root: Path, source: Source, unread: list[Path] | None = None
+) -> Iterator[tuple[Path, Layout]]:
     """The eligible source files, in the byte order of their relative paths.
 
     Claude: `<root>/<project>/*.jsonl`, and `agent-*.jsonl` at any depth below
-    `<root>/<project>/<session>/subagents/`. Codex: `<root>/YYYY/MM/DD/rollout-*.jsonl`. Links and
-    anything that is not a regular file are skipped. Every folder the walk enters is listed before the first result, so a folder
-    that cannot be listed stops the command before any file is read.
+    `<root>/<project>/<session>/subagents/`. Codex: `<root>/YYYY/MM/DD/rollout-*.jsonl`, plain or
+    `.zst`, one result for each session file in the form to read. Links and anything that is not a regular
+    file are skipped. Every folder the walk enters is listed before the first result, so a folder that
+    cannot be listed stops the command before any file is read. Each Codex rollout file in a form that is
+    not read is appended to `unread`.
     """
     if source == "codex":
-        yield from _codex_rollouts(root)
+        yield from _codex_rollouts(root, unread)
         return
     found = []
     with os.scandir(root) as projects:
@@ -192,33 +207,32 @@ def _is_date_part(name: str, digits: int) -> bool:
     return len(name) == digits and all("0" <= char <= "9" for char in name)
 
 
-def _rollout_files(path: Path, dates: int) -> Iterator[Path]:
-    """The regular `rollout-*.jsonl` files under `path`, `dates` date folders deep: a four-digit year,
-    then two-digit month and day. A folder that is not a real folder, or whose name is not the date
-    part its level wants, ends its level.
+def _rollout_files(path: Path, dates: int, unread: list[Path] | None) -> Iterator[tuple[Path, Path]]:
+    """The session files under `path`, `dates` date folders deep: a four-digit year, then two-digit month
+    and day. Each is its plain path and the path of the form to read. A folder that is not a real folder, or
+    whose name is not the date part its level wants, ends its level.
     """
     if dates == 0:
-        with os.scandir(path) as rollouts:
-            for rollout in rollouts:
-                if (
-                    rollout.name.startswith("rollout-")
-                    and rollout.name.endswith(".jsonl")
-                    and rollout.is_file(follow_symlinks=False)
-                ):
-                    yield Path(rollout.path)
+        with os.scandir(path) as entries:
+            names = [entry.name for entry in entries if entry.is_file(follow_symlinks=False)]
+        day = read_day_folder(names)
+        if unread is not None:
+            unread.extend(path / name for name in day.unread)
+        for plain, name in day.sessions:
+            yield path / plain, path / name
         return
     with os.scandir(path) as folders:
         for folder in folders:
             if folder.is_dir(follow_symlinks=False) and _is_date_part(folder.name, 4 if dates == 3 else 2):
-                yield from _rollout_files(Path(folder.path), dates - 1)
+                yield from _rollout_files(Path(folder.path), dates - 1, unread)
 
 
-def _codex_rollouts(root: Path) -> Iterator[tuple[Path, Layout]]:
-    """The Codex files `<root>/YYYY/MM/DD/rollout-*.jsonl`, gathered the same way as the Claude files."""
-    found = list(_rollout_files(root, 3))
-    found.sort(key=lambda path: os.fsencode(path.relative_to(root)))
-    for path in found:
-        yield path, Layout("codex_rollout", path.name.removesuffix(".jsonl"), None, None)
+def _codex_rollouts(root: Path, unread: list[Path] | None) -> Iterator[tuple[Path, Layout]]:
+    """The Codex files, in the byte order of their plain relative paths."""
+    found = list(_rollout_files(root, 3, unread))
+    found.sort(key=lambda item: os.fsencode(item[0].relative_to(root)))
+    for plain, path in found:
+        yield path, Layout("codex_rollout", plain.name.removesuffix(".jsonl"), None, None)
 
 
 def _open_if_regular(path: Path) -> BinaryIO | None:
@@ -329,7 +343,41 @@ def _anchors(handle: BinaryIO, extent: int) -> tuple[str, str]:
 
 
 def _file_key(source: Source, path: Path) -> str:
-    return hashlib.sha256(source.encode() + b"\0" + os.fsencode(os.path.realpath(path))).hexdigest()
+    """The key of a Codex file is that of its plain path, in either form, with no link at the name followed."""
+    if source == "codex":
+        name = os.path.join(os.path.realpath(path.parent), plain_name(path.name))
+    else:
+        name = os.path.realpath(path)
+    return hashlib.sha256(source.encode() + b"\0" + os.fsencode(name)).hexdigest()
+
+
+def _open_source(source: Source, path: Path) -> tuple[BinaryIO, bool]:
+    """The open source file, and whether it is compressed. A Codex file that is gone is looked for, once,
+    in its other form.
+    """
+    if source != "codex":
+        return _open_for_reading(path), False
+    try:
+        handle = _open_for_reading(path)
+    except FileNotFoundError:
+        path = path.with_name(other_form(path.name))
+        handle = _open_for_reading(path)
+    return handle, plain_name(path.name) != path.name
+
+
+def _unpack(handle: BinaryIO) -> bytes:
+    """The unpacked bytes of a compressed file, in memory, read no further than one byte over the limit."""
+    if zstd is None:
+        raise Refused("NEEDS_ZSTD")
+    try:
+        with zstd.ZstdFile(handle) as unpacked:
+            data = unpacked.read(MAX_UNPACKED_BYTES + 1)
+    except (zstd.ZstdError, EOFError):
+        raise Refused("INVALID_COMPRESSION") from None
+    too_long = unpacked_limit(len(data))
+    if too_long is not None:
+        raise Refused(too_long.code)
+    return data
 
 
 class _Session(NamedTuple):
@@ -387,13 +435,22 @@ def _read_file(
     path: Path,
     layout: Layout,
     handle: BinaryIO,
+    compressed: bool,
     now: UTC,
     scans: dict[Path, tuple[AgentInvocation, ...]],
 ) -> FileResult:
-    """One file's reads and writes, inside the caller's transaction."""
+    """One file's reads and writes, inside the caller's transaction.
+
+    A compressed file is read as its unpacked bytes: sizes and offsets are of those, while the device,
+    inode and time are the compressed file's.
+    """
     facts = os.fstat(handle.fileno())
     if not stat.S_ISREG(facts.st_mode):
         raise OSError("not a regular file")
+    size = facts.st_size
+    if compressed:
+        data = _unpack(handle)
+        handle, size = io.BytesIO(data), len(data)
     file_key = _file_key(source, path)
     saved = sql.saved_progress(store, source, file_key)
     saved_key, progress = (None, None) if saved is None else saved
@@ -401,11 +458,11 @@ def _read_file(
         file_key,
         facts.st_dev,
         facts.st_ino,
-        facts.st_size,
+        size,
         facts.st_mtime_ns,
         *_anchors(handle, 0 if progress is None else progress.next_offset),
     )
-    plan = plan_read(progress, observed)
+    plan = plan_read(progress, observed, rewritable=source == "codex")
     if isinstance(plan, ChangedFile):
         raise Refused("CHANGED_FILE")
     offset = plan.offset if isinstance(plan, Continue) else 0
@@ -498,8 +555,9 @@ def ingest_file(
     """Store one file in one transaction: all of it, or nothing when it is refused."""
     sql.begin(store)
     try:
-        with _open_for_reading(path) as handle:
-            result = _read_file(store, source, path, layout, handle, now, scans)
+        handle, compressed = _open_source(source, path)
+        with handle:
+            result = _read_file(store, source, path, layout, handle, compressed, now, scans)
         sql.commit(store)
     except Refused as refused:
         return Error(refused.code)

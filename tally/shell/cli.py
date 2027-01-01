@@ -8,7 +8,8 @@ line on standard error, with no success line; files stored before it stay stored
 standard output. It reads no file and no clock of its own. See docs/spec.md, "Quota".
 
 Exit codes:
-  0  ingest: every file found was considered and stored or left unchanged
+  0  ingest: every file in a form tally reads was stored or left unchanged. Rollout files in a form it
+     does not read do not change the exit code; they are counted on one `ingest note:` line on standard error
      quota: the request was answered, a vendor that could not be told included
      either: --help printed the help
   1  refused. ingest: the line on standard error gives the reason word and the file's number (0 before the
@@ -82,7 +83,8 @@ def _ingest(source: str, root: str, db: str, now: str) -> int:
             return _refuse("INVALID_DATABASE", ordinal)
         if isinstance(plan, Error):
             return _refuse(plan.code, ordinal)
-        files = list(ingest.discover_files(Path(root), source))
+        unread = []
+        files = list(ingest.discover_files(Path(root), source, unread))
         connection = store.connect(target, create=isinstance(plan, Create))
         try:
             if isinstance(plan, Create):
@@ -107,6 +109,9 @@ def _ingest(source: str, root: str, db: str, now: str) -> int:
     except OSError:
         return _refuse("IO_ERROR", ordinal)
     print(json.dumps({"files": len(files), "inserted_turns": inserted, "pending_files": pending}))
+    if unread:
+        note = f"ingest note: unread_files={len(unread)}: rollout files in a form tally does not read were not counted."
+        print(note, file=sys.stderr)
     return 0
 
 

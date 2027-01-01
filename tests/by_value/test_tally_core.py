@@ -564,6 +564,7 @@ class RefusalLine(Core):
         for code in (
             "INVALID_SOURCE", "INVALID_DATABASE", "IO_ERROR", "CHANGED_FILE", "INVALID_LINE",
             "INVALID_IDENTITY", "INVALID_USAGE", "CONFLICT", "LIMIT",
+            "NEEDS_ZSTD", "INVALID_COMPRESSION",
         ):
             with self.subTest(code):
                 line = records.refusal_line(code, 2)
