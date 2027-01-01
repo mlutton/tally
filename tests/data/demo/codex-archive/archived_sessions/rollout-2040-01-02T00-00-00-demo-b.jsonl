@@ -1,0 +1,2 @@
+{"type":"session_meta","timestamp":"2040-01-01T00:00:01.000Z","payload":{"id":"demo-b"}}
+{"type":"token_usage_record","timestamp":"2040-01-01T00:00:02.000Z","payload":{"thread_id":"demo-b","session_id":"demo-b","response_id":"r1","usage":{"input_tokens":10,"output_tokens":4}}}

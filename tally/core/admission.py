@@ -1,6 +1,16 @@
 """What a command may read and which database it may write. The shell gathers the facts."""
 
-from tally.core.records import Create, DatabaseFacts, Error, Open, RootFacts, Source
+from tally.core.records import (
+    Absent,
+    ArchiveFacts,
+    Create,
+    DatabaseFacts,
+    Error,
+    Open,
+    Read,
+    RootFacts,
+    Source,
+)
 
 HEADER_BYTES = 100
 SQLITE_MAGIC = b"SQLite format 3\x00"
@@ -55,6 +65,21 @@ def admit_source(source: Source, root: RootFacts) -> Error | None:
     if source not in ("claude", "codex") or root.is_symlink or not root.is_dir:
         return Error("INVALID_SOURCE")
     return None
+
+
+def admit_archive(archive: ArchiveFacts) -> Read | Absent | Error:
+    """The folder of archived session files: read when it is a real folder, no archived files when nothing
+    is at the path, and refused otherwise, or when the database is under it.
+    """
+    if archive.empty:
+        return Error("INVALID_SOURCE")
+    if archive.missing:
+        return Absent()
+    if archive.is_symlink or not archive.is_dir:
+        return Error("INVALID_SOURCE")
+    if archive.holds_database:
+        return Error("INVALID_DATABASE")
+    return Read()
 
 
 def admit_database(db: DatabaseFacts) -> Create | Open | Error:

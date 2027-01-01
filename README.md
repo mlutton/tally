@@ -11,7 +11,7 @@ The top-level Python package `tally` is not published, and it shares its name wi
 The command line has three commands, `ingest`, `quota` and `report`. Run them from the repository root:
 
 ```
-python3 -m tally.shell.cli ingest --source claude|codex --root <source-folder> --db <database-file>
+python3 -m tally.shell.cli ingest --source claude|codex --root <source-folder> --db <database-file> [--archive <folder>]
 python3 -m tally.shell.cli quota --now <epoch seconds> < request.json
 python3 -m tally.shell.cli report --db <database-file> --from <epoch seconds> --to <epoch seconds>
 ```
@@ -22,7 +22,9 @@ python3 -m tally.shell.cli report --db <database-file> --from <epoch seconds> --
 
 `ingest` reads Claude transcripts (`<root>/<project>/*.jsonl`) or Codex rollouts (`<root>/YYYY/MM/DD/rollout-*.jsonl`) and stores one row per model call and one per session, with token counts. It also reads Claude subagent files (`agent-*.jsonl` below `<root>/<project>/<session>/subagents/`), each as its own session, and links one to its parent when its `.meta.json` sidecar names an `Agent` call the parent made.
 
-The database is a SQLite file with two tables, `sessions` and `turns`. The command creates it when the path names nothing; an existing file must be a tally database of this version, and the path must not be under `--root`. Running again reads what was appended to a file since the last run.
+The database is a SQLite file with two tables, `sessions` and `turns`. The command creates it when the path names nothing; an existing file must be a tally database of this version, and the path must not be under `--root` or the `--archive` folder. Running again reads what was appended to a file since the last run.
+
+With `--source codex`, `--archive <folder>` also reads the folder Codex moves archived sessions into. A session stored before it was archived is not counted twice.
 
 Compressed Codex files (`.jsonl.zst`) are read too, and need Python 3.14 or later built with zstd.
 

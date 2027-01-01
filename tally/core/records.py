@@ -22,7 +22,7 @@ SYNTHETIC_MODEL = "<synthetic>"
 # One fixed sentence per reason word (IO_ERROR has a second one, for file number 0): what was not done,
 # and what would fix it where a fix is known to work, else the reason. None tells the caller to drop input.
 REFUSAL_FIXES = {
-    "INVALID_SOURCE": "nothing was ingested; use --source claude and a root that is a real folder, not a link.",
+    "INVALID_SOURCE": "nothing was ingested; the root, or the archive folder, is not a real folder.",
     "INVALID_DATABASE": "nothing more was stored; the database could not be opened, read or written, "
     "or is not a tally database outside the source folders.",
     "IO_ERROR": "the file was not stored; it, or a file read with it, could not be read.",
@@ -206,6 +206,22 @@ class DatabaseFacts(NamedTuple):
     header: bytes
 
 
+class ArchiveFacts(NamedTuple):
+    empty: bool  # the value of --archive is empty
+    missing: bool  # nothing is at the path; a step of it that is not a folder does not count
+    is_symlink: bool
+    is_dir: bool
+    holds_database: bool
+
+
+class Read(NamedTuple):
+    pass
+
+
+class Absent(NamedTuple):
+    pass
+
+
 def refusal_line(code: Reason, ordinal: int) -> str:
     """The one line a refused command prints. It holds no path, record or raw value."""
     sentence = IO_ERROR_BEFORE_THE_FIRST_FILE if code == "IO_ERROR" and ordinal == 0 else REFUSAL_FIXES[code]
@@ -246,8 +262,10 @@ def other_form(name: str) -> str:
 
 
 def read_day_folder(names: list[str]) -> DayFolder:
-    """The session files among the regular files of one day folder, and the rollout files of a form that
-    is not read. The one reader of rollout file names. Where both forms are there, the plain one is read.
+    """The session files among the regular files of one day folder, or of the archive folder, and the
+    rollout files of a form that is not read. The one reader of which names are rollout files; `reverted_ids`
+    and `archived_place` read the ids and the date of a name it gives. Where both forms are there, the plain
+    one is read.
     """
     forms = {}
     unread = []
@@ -263,6 +281,27 @@ def read_day_folder(names: list[str]) -> DayFolder:
     return DayFolder(tuple(sorted(forms.items())), tuple(sorted(unread)))
 
 
+def archived_place(plain: str) -> str | Error:
+    """The path below the root that an archived rollout file would have, `YYYY/MM/DD/<plain name>`, the date
+    taken from a name that starts `rollout-YYYY-MM-DDT`. A name with no such date is refused.
+    """
+    shape = "rollout-dddd-dd-ddT"
+    if len(plain) < len(shape):
+        return Error("INVALID_IDENTITY")
+    for index, expected in enumerate(shape):
+        if (plain[index] not in "0123456789") if expected == "d" else plain[index] != expected:
+            return Error("INVALID_IDENTITY")
+    return "/".join((plain[8:12], plain[13:15], plain[16:18], plain))
+
+
+def archived_only(under_root: tuple[str, ...], archived: tuple[tuple[str, str], ...]) -> tuple[tuple[str, str], ...]:
+    """The archived session files to read: those whose plain name no file under the root has. One name in
+    both places is one file, and the one under the root is read. `archived` is as `DayFolder.sessions`.
+    """
+    listed = set(under_root)
+    return tuple((plain, name) for plain, name in archived if plain not in listed)
+
+
 def reverted_ids(file_stem: str) -> tuple[str, str] | None:
     """The two ids of a name that ends `<id>_<id>`, each 36 characters and unlike the other, such as the
     second file of a reverted thread; None for any other name. `file_stem` is the name before `.jsonl`.
@@ -275,8 +314,8 @@ def reverted_ids(file_stem: str) -> tuple[str, str] | None:
 
 
 def admit_file_name(source: Source, file_stem: str, stored: bool) -> Error | None:
-    """A Codex file not already stored whose name holds two ids is refused: its session cannot yet be told
-    from the session of the thread it belongs to.
+    """Refuses a Codex file not already stored whose name holds two ids. `ingest` does not call it: it
+    stores such a file as its own session (`session_identity`).
     """
     if source == "codex" and not stored and reverted_ids(file_stem) is not None:
         return Error("INVALID_IDENTITY")

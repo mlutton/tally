@@ -12,6 +12,7 @@ from tally.core.records import (
     SessionIdentity,
     Skip,
     Source,
+    reverted_ids,
     valid_text,
 )
 
@@ -20,13 +21,27 @@ def _escape(component: str) -> str:
     return component.replace("%", "%25").replace(":", "%3A")  # % first
 
 
-def session_identity(source: Source, layout: Layout, facts: IdentityFacts) -> SessionIdentity | Error:
-    """The key of a Claude file, main or child, or of a Codex rollout. Every other layout or source is refused."""
+def session_identity(
+    source: Source, layout: Layout, facts: IdentityFacts, stored_key: str | None = None
+) -> SessionIdentity | Error:
+    """The key of a Claude file, main or child, or of a Codex rollout. Every other layout or source is refused.
+
+    A Codex file whose name holds two ids, `<thread>_<rollout>`, is a reverted thread's later file. Its key
+    is `thread:<thread>:<rollout>`, and the header and each usage record must name `<thread>`. A file already
+    stored under another key (`stored_key`) keeps being read as any other rollout file.
+    """
     if source == "codex":
         if layout.kind != "codex_rollout" or facts.agent_id is not None or facts.is_sidechain:
             return Error("INVALID_IDENTITY")
         thread = facts.thread_id if facts.thread_id is not None else facts.native_id
         parent = None if facts.parent_thread_id is None else f"thread:{_escape(facts.parent_thread_id)}"
+        ids = reverted_ids(layout.file_stem)
+        if ids is not None:
+            key = f"thread:{_escape(ids[0])}:{_escape(ids[1])}"
+            if stored_key is None or stored_key == key:
+                if thread != ids[0] or not valid_text(ids[1]):  # a file name need not hold text
+                    return Error("INVALID_IDENTITY")
+                return SessionIdentity(key, parent)
         return SessionIdentity(f"thread:{_escape(thread)}", parent)
     if source == "claude" and layout.kind == "claude_child":
         agent = layout.agent_stem_id
