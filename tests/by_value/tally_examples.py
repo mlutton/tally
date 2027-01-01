@@ -85,13 +85,14 @@ def _step_errors(step, number):
     if (operation == "install") != (number == 0):
         errors.append("the first step, and only it, is an install")
     run = step["run"]
-    wanted = {"exit", "files", "inserted_turns", "pending_files"} if run.get("exit") == 0 else {"exit", "refusal", "file"}
-    if run.get("exit") not in (0, 1) or set(run) != wanted:
-        errors.append("run holds exit 0 with three counts, or exit 1 with refusal and file")
+    counts = {"exit", "files", "inserted_turns", "pending_files"}
+    wanted = counts if run.get("exit") == 0 else counts | {"refusal", "file"}
+    if run.get("exit") not in (0, 3) or set(run) != wanted:
+        errors.append("run holds exit 0 with three counts, or exit 3 with the counts, refusal and file")
     else:
         # In a refusal, "file" is the ordinal of the refused file, a number.
         errors.extend(_type_errors({name: value for name, value in run.items() if name != "file" or run["exit"] == 0}))
-        if run["exit"] == 1 and type(run["file"]) is not int:
+        if run["exit"] == 3 and type(run["file"]) is not int:
             errors.append("file has the wrong type")
     for table, names in (("sessions", SESSION_KEYS), ("turns", TURN_KEYS)):
         for row in step[table]:
@@ -225,21 +226,21 @@ def run_faults(run, returncode, stdout, stderr):
     found = []
     if returncode != run["exit"]:
         found.append(f"exit {returncode}, expected {run['exit']}")
+    counts = {key: value for key, value in run.items() if key not in ("exit", "refusal", "file")}
+    if run["exit"] != 0:
+        counts["refused_files"] = {run["refusal"]: 1}  # one refusal line, and its word counted once
+    try:
+        printed = json.loads(stdout)
+    except ValueError:
+        printed = None
+    # Compared as written: by == alone, true and 1.0 would pass for 1.
+    if json.dumps(printed, sort_keys=True) != json.dumps(counts, sort_keys=True) or stdout.count("\n") != 1:
+        found.append(f"standard output is {stdout!r}, expected one line of {json.dumps(counts)}")
     if run["exit"] == 0:
-        counts = {key: value for key, value in run.items() if key != "exit"}
-        try:
-            printed = json.loads(stdout)
-        except ValueError:
-            printed = None
         if stderr:
             found.append(f"standard error is not empty: {stderr}")
-        # Compared as written: by == alone, true and 1.0 would pass for 1.
-        if json.dumps(printed, sort_keys=True) != json.dumps(counts, sort_keys=True) or stdout.count("\n") != 1:
-            found.append(f"standard output is {stdout!r}, expected one line of {json.dumps(counts)}")
     else:
         start = f"ingest refused: {run['refusal']} file={run['file']}: "
-        if stdout:
-            found.append(f"standard output is not empty: {stdout!r}")
         if not stderr.startswith(start) or stderr.count("\n") != 1:
             found.append(f"standard error is {stderr!r}, expected one line starting {start!r}")
     return found

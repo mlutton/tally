@@ -1,8 +1,10 @@
 """`python3 -m tally.shell.cli ingest --source claude|codex --root <folder> --db <database>`
 `python3 -m tally.shell.cli quota --now <epoch seconds>`, with the request on standard input
 
-`ingest` success prints one JSON line with `files`, `inserted_turns` and `pending_files`. A refusal prints one
-line on standard error, with no success line; files stored before it stay stored. See docs/spec.md, "Command".
+`ingest` that reaches the end of its files prints one JSON line with `files`, `inserted_turns` and `pending_files`,
+and `refused_files` when a file was refused. Each refusal prints one line on standard error. A file's own refusal
+leaves that file unstored and the run goes on; any other stops the run with no success line. Files stored before a
+refusal stay stored. See docs/spec.md, "Command".
 
 `quota` success prints the reply as one JSON line. A refusal prints one line on standard error and nothing on
 standard output. It reads no file and no clock of its own. See docs/spec.md, "Quota".
@@ -12,10 +14,11 @@ Exit codes:
      does not read do not change the exit code; they are counted on one `ingest note:` line on standard error
      quota: the request was answered, a vendor that could not be told included
      either: --help printed the help
-  1  refused. ingest: the line on standard error gives the reason word and the file's number (0 before the
-     first). quota: the line gives the refusal word
+  1  refused. ingest: the run stopped; the last line on standard error gives the reason word and the file's
+     number (0 before the first). quota: the line gives the refusal word
   2  usage: a flag missing, repeated, abbreviated or unknown, or a value that is not accepted (an unknown
      source, a --now that is not a finite number)
+  3  ingest: the run reached the end and at least one file was refused
 """
 
 import argparse
@@ -28,7 +31,16 @@ from pathlib import Path
 
 from tally.core import quota_request
 from tally.core.admission import admit_database, admit_schema, admit_source
-from tally.core.records import Create, DatabaseFacts, Error, Reason, refusal_line
+from tally.core.records import (
+    Create,
+    DatabaseFacts,
+    Error,
+    Reason,
+    exit_code,
+    files_own_refusal,
+    refusal_line,
+    success_line,
+)
 from tally.shell import ingest, store
 
 
@@ -57,8 +69,9 @@ def _arguments(argv: list[str]) -> argparse.Namespace:
 
 
 def _refuse(code: Reason, ordinal: int) -> int:
+    """Print the line of a refusal that stops the run."""
     print(refusal_line(code, ordinal), file=sys.stderr)
-    return 1
+    return exit_code(True, 0)
 
 
 def _admit_opened(connection: sqlite3.Connection) -> Error | None:
@@ -95,11 +108,19 @@ def _ingest(source: str, root: str, db: str, now: str) -> int:
                     return _refuse(refused.code, ordinal)
             store.admitted(connection)
             inserted = pending = 0
+            refused_words = []
             scans = {}  # each parent file's invocations, for this run
             for ordinal, (path, layout) in enumerate(files, start=1):
-                result = ingest.ingest_file(connection, source, path, layout, now, scans)
+                try:
+                    result = ingest.ingest_file(connection, source, path, layout, now, scans)
+                except OSError:
+                    result = Error("IO_ERROR")  # the file's transaction is already rolled back
                 if isinstance(result, Error):
-                    return _refuse(result.code, ordinal)
+                    if not files_own_refusal(result.code):
+                        return _refuse(result.code, ordinal)
+                    print(refusal_line(result.code, ordinal), file=sys.stderr)
+                    refused_words.append(result.code)
+                    continue
                 inserted += result.inserted_turns
                 pending += result.pending
         finally:
@@ -108,11 +129,11 @@ def _ingest(source: str, root: str, db: str, now: str) -> int:
         return _refuse("INVALID_DATABASE", ordinal)
     except OSError:
         return _refuse("IO_ERROR", ordinal)
-    print(json.dumps({"files": len(files), "inserted_turns": inserted, "pending_files": pending}))
+    print(json.dumps(success_line(len(files), inserted, pending, tuple(refused_words))))
     if unread:
         note = f"ingest note: unread_files={len(unread)}: rollout files in a form tally does not read were not counted."
         print(note, file=sys.stderr)
-    return 0
+    return exit_code(False, len(refused_words))
 
 
 def _read_stdin() -> bytes | None:

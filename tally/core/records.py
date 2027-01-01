@@ -19,23 +19,40 @@ MAX_TEXT_BYTES = 256
 MIXED_MODEL = "<mixed>"
 SYNTHETIC_MODEL = "<synthetic>"
 
-# One fixed sentence per reason word: what was not done, and what would fix it where a fix is known to
-# work, else the reason.
+# One fixed sentence per reason word (IO_ERROR has a second one, for file number 0): what was not done,
+# and what would fix it where a fix is known to work, else the reason. None tells the caller to drop input.
 REFUSAL_FIXES = {
     "INVALID_SOURCE": "nothing was ingested; use --source claude and a root that is a real folder, not a link.",
-    "INVALID_DATABASE": "nothing more was stored; name a new database path, or a tally database, outside the source root.",
-    "IO_ERROR": "nothing more was stored; make the source folders and files readable and run again.",
-    "CHANGED_FILE": "the changed file was not stored; build a new database from the source files.",
-    "INVALID_LINE": "the file was not stored; leave out the file holding a line this version cannot count.",
-    "INVALID_IDENTITY": "the file was not stored; keep one file per session, with session ids that match its name.",
-    "INVALID_USAGE": "the file was not stored; leave out the file whose token counts are not valid.",
-    "CONFLICT": "the file was not stored; leave out the file that repeats a message id.",
+    "INVALID_DATABASE": "nothing more was stored; the database could not be opened, read or written, "
+    "or is not a tally database outside the source folders.",
+    "IO_ERROR": "the file was not stored; it, or a file read with it, could not be read.",
+    "CHANGED_FILE": "the file was not stored; it is not as it was when last stored, "
+    "and the database may hold sessions whose files are gone.",
+    "INVALID_LINE": "the file was not stored; it holds a line this version cannot count.",
+    "INVALID_IDENTITY": "the file was not stored; its session could not be established from it and its name, "
+    "or another file holds that session.",
+    "INVALID_USAGE": "the file was not stored; it holds token counts that are not valid.",
+    "CONFLICT": "the file was not stored; it repeats a message or turn id with other facts.",
     "LIMIT": "the file was not stored; a line is over 8388608 bytes, a turn map over 4194304 bytes, "
     "or a compressed file over 268435456 bytes unpacked.",
     "NEEDS_ZSTD": "the compressed file was not stored; run tally with Python 3.14 or later built with zstd.",
     "INVALID_COMPRESSION": "the compressed file was not stored; it cannot be unpacked to its end: "
     "it is damaged, cut short, empty or not zstd data.",
 }
+IO_ERROR_BEFORE_THE_FIRST_FILE = "nothing was stored; a source folder could not be listed or read."
+# The words that refuse one file and let the run go on. Any other word stops the run.
+FILE_REFUSALS = (
+    "CHANGED_FILE",
+    "INVALID_LINE",
+    "INVALID_IDENTITY",
+    "INVALID_USAGE",
+    "CONFLICT",
+    "LIMIT",
+    "NEEDS_ZSTD",
+    "INVALID_COMPRESSION",
+    "IO_ERROR",
+)
+ID_CHARS = 36  # the length of each id in a rollout name that holds two
 
 
 class Error(NamedTuple):
@@ -191,7 +208,31 @@ class DatabaseFacts(NamedTuple):
 
 def refusal_line(code: Reason, ordinal: int) -> str:
     """The one line a refused command prints. It holds no path, record or raw value."""
-    return f"ingest refused: {code} file={ordinal}: {REFUSAL_FIXES[code]}"
+    sentence = IO_ERROR_BEFORE_THE_FIRST_FILE if code == "IO_ERROR" and ordinal == 0 else REFUSAL_FIXES[code]
+    return f"ingest refused: {code} file={ordinal}: {sentence}"
+
+
+def files_own_refusal(code: Reason) -> bool:
+    """Whether the word, met while one file is stored, refuses that file only."""
+    return code in FILE_REFUSALS
+
+
+def exit_code(stopped: bool, refused: int) -> int:
+    """`ingest`'s exit code: 1 the run stopped, 3 it reached the end with files refused, else 0."""
+    if stopped:
+        return 1
+    return 3 if refused else 0
+
+
+def success_line(files: int, inserted_turns: int, pending_files: int, refused: tuple[Reason, ...]) -> JsonObject:
+    """The values of the success line. `refused` is the word of each refused file; with none, no key for it."""
+    line = {"files": files, "inserted_turns": inserted_turns, "pending_files": pending_files}
+    counts = {}
+    for code in refused:
+        counts[code] = counts.get(code, 0) + 1
+    if counts:
+        line["refused_files"] = counts
+    return line
 
 
 def plain_name(name: str) -> str:
@@ -220,6 +261,26 @@ def read_day_folder(names: list[str]) -> DayFolder:
         elif ".jsonl." in name:
             unread.append(name)
     return DayFolder(tuple(sorted(forms.items())), tuple(sorted(unread)))
+
+
+def reverted_ids(file_stem: str) -> tuple[str, str] | None:
+    """The two ids of a name that ends `<id>_<id>`, each 36 characters and unlike the other, such as the
+    second file of a reverted thread; None for any other name. `file_stem` is the name before `.jsonl`.
+    """
+    tail = file_stem[-(2 * ID_CHARS + 1) :]
+    if len(tail) != 2 * ID_CHARS + 1 or tail[ID_CHARS] != "_":
+        return None
+    first, second = tail[:ID_CHARS], tail[ID_CHARS + 1 :]
+    return None if first == second else (first, second)
+
+
+def admit_file_name(source: Source, file_stem: str, stored: bool) -> Error | None:
+    """A Codex file not already stored whose name holds two ids is refused: its session cannot yet be told
+    from the session of the thread it belongs to.
+    """
+    if source == "codex" and not stored and reverted_ids(file_stem) is not None:
+        return Error("INVALID_IDENTITY")
+    return None
 
 
 def json_object(pairs: list[tuple[str, Json]]) -> JsonObject:
