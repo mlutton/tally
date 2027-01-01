@@ -9,7 +9,8 @@
     "identity.py",
     "admission.py",
     "quota.py",
-    "quota_request.py"
+    "quota_request.py",
+    "report.py"
   ],
   "allowed_names": {
     "collections.abc": [

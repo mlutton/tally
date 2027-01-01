@@ -8,14 +8,17 @@ The top-level Python package `tally` is not published, and it shares its name wi
 
 ## Use
 
-The command line has two commands, `ingest` and `quota`. Run them from the repository root:
+The command line has three commands, `ingest`, `quota` and `report`. Run them from the repository root:
 
 ```
 python3 -m tally.shell.cli ingest --source claude|codex --root <source-folder> --db <database-file>
 python3 -m tally.shell.cli quota --now <epoch seconds> < request.json
+python3 -m tally.shell.cli report --db <database-file> --from <epoch seconds> --to <epoch seconds>
 ```
 
 `quota` says how fast a usage quota is being used up: it takes one request on standard input and prints one JSON line. `docs/spec.md`, "Quota", states the request, the reply and the refusals. A caller that depends on it pins a commit of tally and runs the command from a copy of that commit's `tally/` folder, with the folder that holds `tally/` on `PYTHONPATH`; it needs the standard library only.
+
+`report --db <database-file>` reads a tally database and prints one JSON line of what it holds between two epoch seconds, `--from` inclusive and `--to` exclusive: per vendor, the stored span, totals, one row per model, and at most five top sessions with their subagents. It opens the database read-only, reads it in one read transaction, and reads no clock of its own. `docs/spec.md`, "Report", states the reply and the refusals.
 
 `ingest` reads Claude transcripts (`<root>/<project>/*.jsonl`) or Codex rollouts (`<root>/YYYY/MM/DD/rollout-*.jsonl`) and stores one row per model call and one per session, with token counts. It also reads Claude subagent files (`agent-*.jsonl` below `<root>/<project>/<session>/subagents/`), each as its own session, and links one to its parent when its `.meta.json` sidecar names an `Agent` call the parent made.
 

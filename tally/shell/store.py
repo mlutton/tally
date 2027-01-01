@@ -247,3 +247,35 @@ def backfill_model(connection: sqlite3.Connection, session_key: str, turn_id: st
         "UPDATE turns SET model = ? WHERE source = ? AND session_key = ? AND source_turn_id = ? AND model IS NULL",
         (model, "codex", session_key, turn_id),
     ).rowcount
+
+
+# How long a `report` read waits for a lock before it refuses.
+LOCK_WAIT_SECONDS = 30
+
+_REPORT_SESSION_COLUMNS = "source, session_key, parent_session_key"
+_REPORT_TURN_COLUMNS = (
+    "source, session_key, timestamp, model, "
+    "input_tokens, cache_read_tokens, cache_write_tokens, output_tokens, reasoning_tokens"
+)
+
+
+def connect_report(target: str, wait_seconds: int = LOCK_WAIT_SECONDS) -> sqlite3.Connection:
+    """A connection to the absolute path `target`, read only: the file is never made or changed. Every
+    statement waits at most `wait_seconds` for a lock. The caller closes the connection.
+    """
+    connection = sqlite3.connect(f"{Path(target).as_uri()}?mode=ro", uri=True, isolation_level=None)
+    connection.execute(f"PRAGMA busy_timeout = {wait_seconds * 1000:d}")
+    return connection
+
+
+def report_rows(connection: sqlite3.Connection) -> tuple[tuple[tuple, ...], tuple[tuple, ...]]:
+    """Every stored session row and every stored turn row, read in one read transaction that ends when
+    the rows are in hand. The rows go to `tally.core.report.build` in the order it takes them.
+    """
+    connection.execute("BEGIN")
+    try:
+        sessions = connection.execute(f"SELECT {_REPORT_SESSION_COLUMNS} FROM sessions").fetchall()
+        turns = connection.execute(f"SELECT {_REPORT_TURN_COLUMNS} FROM turns").fetchall()
+    finally:
+        rollback(connection)
+    return tuple(sessions), tuple(turns)

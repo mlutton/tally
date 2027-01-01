@@ -142,7 +142,18 @@ def database_path(db: str) -> str:
 
 def database_facts(target: str, root: str) -> DatabaseFacts:
     """What is at `target`, from `database_path`. The header is read as bytes, from a regular file only."""
-    under_root = Path(target).is_relative_to(os.path.realpath(root))
+    return _file_facts(target, Path(target).is_relative_to(os.path.realpath(root)))
+
+
+def report_facts(target: str) -> DatabaseFacts:
+    """What is at `target`, from `database_path`, for `report`: no root, so never under one, and the
+    header read as bytes from a regular file only.
+    """
+    return _file_facts(target, False)
+
+
+def _file_facts(target: str, under_root: bool) -> DatabaseFacts:
+    """What is at `target`, read without following a link at the last step."""
     try:
         mode = os.lstat(target).st_mode
     except FileNotFoundError:

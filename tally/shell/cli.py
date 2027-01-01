@@ -1,5 +1,6 @@
 """`python3 -m tally.shell.cli ingest --source claude|codex --root <folder> --db <database>`
 `python3 -m tally.shell.cli quota --now <epoch seconds>`, with the request on standard input
+`python3 -m tally.shell.cli report --db <database> --from <epoch seconds> --to <epoch seconds>`
 
 `ingest` that reaches the end of its files prints one JSON line with `files`, `inserted_turns` and `pending_files`,
 and `refused_files` when a file was refused. Each refusal prints one line on standard error. A file's own refusal
@@ -9,15 +10,20 @@ refusal stay stored. See docs/spec.md, "Command".
 `quota` success prints the reply as one JSON line. A refusal prints one line on standard error and nothing on
 standard output. It reads no file and no clock of its own. See docs/spec.md, "Quota".
 
+`report` success prints the report as one JSON line. A refusal prints one line on standard error and nothing on
+standard output. It opens the database read only, reads it in one read transaction, and reads no clock of its
+own. See docs/spec.md, "Report".
+
 Exit codes:
   0  ingest: every file in a form tally reads was stored or left unchanged. Rollout files in a form it
      does not read do not change the exit code; they are counted on one `ingest note:` line on standard error
      quota: the request was answered, a vendor that could not be told included
+     report: the report was printed for the range asked
      either: --help printed the help
   1  refused. ingest: the run stopped; the last line on standard error gives the reason word and the file's
-     number (0 before the first). quota: the line gives the refusal word
+     number (0 before the first). quota: the line gives the refusal word. report: the line gives the refusal word
   2  usage: a flag missing, repeated, abbreviated or unknown, or a value that is not accepted (an unknown
-     source, a --now that is not a finite number)
+     source, a --now that is not a finite number, a --from or --to that is not an integer second in range)
   3  ingest: the run reached the end and at least one file was refused
 """
 
@@ -29,12 +35,13 @@ import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
-from tally.core import quota_request
+from tally.core import quota_request, report
 from tally.core.admission import admit_database, admit_schema, admit_source
 from tally.core.records import (
     Create,
     DatabaseFacts,
     Error,
+    Open,
     Reason,
     exit_code,
     files_own_refusal,
@@ -54,10 +61,17 @@ def _arguments(argv: list[str]) -> argparse.Namespace:
     ingest_command.add_argument("--db", action="append", required=True)
     quota_command = commands.add_parser("quota", allow_abbrev=False, help="say how fast a usage quota is used up")
     quota_command.add_argument("--now", action="append", required=True, type=float)
+    report_command = commands.add_parser("report", allow_abbrev=False, help="summarise the calls stored in a range")
+    report_command.add_argument("--db", action="append", required=True)
+    report_command.add_argument("--from", action="append", required=True, type=int)
+    report_command.add_argument("--to", action="append", required=True, type=int)
     arguments = parser.parse_args(argv)
-    command, names = (
-        (ingest_command, ("source", "root", "db")) if arguments.command == "ingest" else (quota_command, ("now",))
-    )
+    if arguments.command == "ingest":
+        command, names = ingest_command, ("source", "root", "db")
+    elif arguments.command == "quota":
+        command, names = quota_command, ("now",)
+    else:
+        command, names = report_command, ("db", "from", "to")
     for name in names:
         values = getattr(arguments, name)
         if len(values) != 1:
@@ -65,6 +79,8 @@ def _arguments(argv: list[str]) -> argparse.Namespace:
         setattr(arguments, name, values[0])
     if arguments.command == "quota" and not math.isfinite(arguments.now):
         command.error("--now must be a finite number")
+    if arguments.command == "report" and not report.admit_range(getattr(arguments, "from"), arguments.to):
+        command.error(f"--from and --to must be epoch seconds with 0 <= --from < --to <= {report.MAX_EPOCH}")
     return arguments
 
 
@@ -158,10 +174,47 @@ def _quota(now: float) -> int:
     return 0
 
 
+def _report_refuse(code: str) -> int:
+    """Print the line of a report refusal: one line on standard error, and nothing on standard output."""
+    print(report.refusal_line(code), file=sys.stderr)
+    return 1
+
+
+def _report(db: str, first: int, last: int) -> int:
+    """Admit the database, read every row of it in one read transaction, then build the report. The
+    database is opened read only; a missing file would be made here, and report makes nothing.
+    """
+    try:
+        target = ingest.database_path(db)
+        plan = admit_database(ingest.report_facts(target))
+    except OSError:
+        return _report_refuse("INVALID_DATABASE")
+    if not isinstance(plan, Open):
+        return _report_refuse("INVALID_DATABASE")
+    try:
+        connection = store.connect_report(target)
+        try:
+            refused = admit_schema(store.tables(connection))
+            if refused is not None:
+                return _report_refuse(refused.code)
+            sessions, turns = store.report_rows(connection)
+        finally:
+            connection.close()
+    except sqlite3.Error as error:
+        return _report_refuse(report.refusal_word(getattr(error, "sqlite_errorname", None)))
+    answer = report.build(first, last, sessions, turns)
+    if isinstance(answer, Error):
+        return _report_refuse(answer.code)
+    print(json.dumps(answer))
+    return 0
+
+
 def main(argv: list[str]) -> int:
     arguments = _arguments(argv)
     if arguments.command == "quota":
         return _quota(arguments.now)
+    if arguments.command == "report":
+        return _report(arguments.db, getattr(arguments, "from"), arguments.to)
     now = datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")  # the one clock sample
     return _ingest(arguments.source, arguments.root, arguments.db, now)
 
