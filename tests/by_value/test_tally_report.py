@@ -10,19 +10,21 @@ import importlib
 import importlib.util
 import unittest
 
-from tally.core import records
+from tally.core import identity, records
 
-# 2040-01-01T00:00:00Z and 2040-01-08T00:00:00Z, in epoch seconds.
-FROM = 2208988800
-TO = 2209593600
+# The range the cases build, as the core takes it, and the same two times as epoch seconds.
+FROM = "2040-01-01T00:00:00.000Z"
+TO = "2040-01-08T00:00:00.000Z"
+FROM_EPOCH = 2208988800
+TO_EPOCH = 2209593600
 MAX_EPOCH = 253402300799
 MAX_COUNT = 9223372036854775807
 
 UNFINISHED_WRITE_LINE = ("report refused: UNFINISHED_WRITE: no report was made; a writer stopped in the "
                          "middle of a write, and the next ingest on this database repairs it.")
 BUSY_LINE = "report refused: BUSY: no report was made; another process holds the database locked."
-INVALID_DATABASE_LINE = ("report refused: INVALID_DATABASE: no report was made; the file is not a tally "
-                         "database of this version, or a stored value is of the wrong type or shape.")
+INVALID_DATABASE_LINE = ("report refused: INVALID_DATABASE: no report was made; the database could not be "
+                         "read, or is not a tally database of this version.")
 
 
 class Report(unittest.TestCase):
@@ -58,10 +60,10 @@ class TheRange(Report):
     def test_the_range_accepts_its_ends_and_rejects_its_edges(self):
         report = self.load()
         self.assertTrue(report.admit_range(0, 1))
-        self.assertTrue(report.admit_range(FROM, TO))
+        self.assertTrue(report.admit_range(FROM_EPOCH, TO_EPOCH))
         self.assertTrue(report.admit_range(MAX_EPOCH - 1, MAX_EPOCH))
-        self.assertFalse(report.admit_range(FROM, FROM))
-        self.assertFalse(report.admit_range(TO, FROM))
+        self.assertFalse(report.admit_range(FROM_EPOCH, FROM_EPOCH))
+        self.assertFalse(report.admit_range(TO_EPOCH, FROM_EPOCH))
         self.assertFalse(report.admit_range(-1, 0))
         self.assertFalse(report.admit_range(0, MAX_EPOCH + 1))
         self.assertFalse(report.admit_range(-1, -2))
@@ -84,6 +86,7 @@ class TheWords(Report):
         for name in ("SQLITE_BUSY", "SQLITE_BUSY_RECOVERY", "SQLITE_BUSY_SNAPSHOT", "SQLITE_BUSY_TIMEOUT"):
             self.assertEqual(report.refusal_word(name), "BUSY")
         for name in ("SQLITE_CORRUPT", "SQLITE_NOTADB", "SQLITE_READONLY", "SQLITE_READONLY_DBMOVED",
+                     "SQLITE_CANTOPEN", "SQLITE_LOCKED",
                      "SQLITE_BUSY_", "SQLITE_BUSYX", None, ""):
             self.assertEqual(report.refusal_word(name), "INVALID_DATABASE")
 
@@ -95,21 +98,14 @@ class TheBoundary(Report):
         got = self.build(turns=(at_from, at_to))
         self.assertEqual(got["vendors"]["claude"]["totals"]["calls"], 1)
         self.assertEqual([top["session_key"] for top in got["vendors"]["claude"]["top_sessions"]], ["session:a"])
-        got = self.build(turns=(at_from,), first=FROM + 1)
+        got = self.build(turns=(at_from,), first="2040-01-01T00:00:01.000Z")
         self.assertEqual(got["vendors"]["claude"]["totals"]["calls"], 0)
         got = self.build(turns=(at_to,), last=TO)
         self.assertEqual(got["vendors"]["claude"]["totals"]["calls"], 0)
 
-    def test_from_and_to_are_written_in_utc(self):
+    def test_the_reply_names_the_version_and_the_range_it_was_given(self):
         got = self.build()
-        self.assertEqual(got["version"], 1)
-        self.assertEqual(got["from"], "2040-01-01T00:00:00.000Z")
-        self.assertEqual(got["to"], "2040-01-08T00:00:00.000Z")
-        got = self.build(first=0, last=1)
-        self.assertEqual((got["from"], got["to"]), ("1970-01-01T00:00:00.000Z", "1970-01-01T00:00:01.000Z"))
-        got = self.build(first=MAX_EPOCH - 1, last=MAX_EPOCH)
-        self.assertEqual((got["from"], got["to"]),
-                         ("9999-12-31T23:59:58.000Z", "9999-12-31T23:59:59.000Z"))
+        self.assertEqual((got["version"], got["from"], got["to"]), (1, FROM, TO))
 
 
 class TheFigures(Report):
@@ -239,6 +235,40 @@ class CodexLineage(Report):
         top = got["vendors"]["codex"]["top_sessions"][0]
         self.assertEqual(top["session_key"], "thread:y")
 
+    def test_a_codex_chain_ends_at_the_last_key_with_a_row(self):
+        for rows, top in (
+            ((("thread:c", "thread:b"), ("thread:b", "thread:p")), "thread:b"),
+            ((("thread:c", "thread:b"), ("thread:b", "thread:a"), ("thread:a", "thread:p")), "thread:a"),
+        ):
+            with self.subTest(top=top):
+                got = self.build(
+                    sessions=tuple(self.session(key, parent, source="codex") for key, parent in rows),
+                    turns=tuple(self.turn(key, "2040-01-01T00:00:01.000Z", source="codex") for key, _ in rows))
+                sessions = got["vendors"]["codex"]["top_sessions"]
+                self.assertEqual(
+                    [(one["session_key"], one["calls"], one["subagent_sessions"]) for one in sessions],
+                    [(top, len(rows), len(rows) - 1)])
+
+    def test_keys_as_identity_writes_them_are_read_back(self):
+        native = "a:b%3A%"
+        claude = identity.session_identity(
+            "claude", records.Layout("claude_main", native, None, None),
+            records.IdentityFacts(native, None, None, False, None))
+        child = identity.session_identity(
+            "claude", records.Layout("claude_child", "agent-x", native, "x:%"),
+            records.IdentityFacts(native, None, None, True, None))
+        codex = identity.session_identity(
+            "codex", records.Layout("codex_rollout", "rollout-x", None, None),
+            records.IdentityFacts(native, None, None, False, None))
+        got = self.build(turns=(
+            self.turn(claude.key, "2040-01-01T00:00:01.000Z"),
+            self.turn(child.key, "2040-01-01T00:00:02.000Z"),
+            self.turn(codex.key, "2040-01-01T00:00:03.000Z", source="codex")))
+        for vendor, calls in (("claude", 2), ("codex", 1)):
+            with self.subTest(vendor):
+                (top,) = got["vendors"][vendor]["top_sessions"]
+                self.assertEqual((top["id"], top["calls"]), (native, calls))
+
     def test_a_codex_loop_ends_at_the_smallest_key(self):
         sessions = (self.session("thread:b", "thread:a", source="codex"),
                     self.session("thread:a", "thread:b", source="codex"))
@@ -260,6 +290,16 @@ class TheGroups(Report):
         self.assertEqual(top["session_key"], "session:parent")
         self.assertEqual(top["subagent_sessions"], 1)
         self.assertEqual(top["calls"], 1)
+
+    def test_a_tops_times_and_models_come_from_parent_and_child_together(self):
+        got = self.build(turns=(
+            self.turn("session:parent", "2040-01-01T00:00:02.000Z", model="b"),
+            self.turn("agent:parent:child", "2040-01-01T00:00:01.000Z", model="a"),
+            self.turn("agent:parent:child", "2040-01-01T00:00:03.000Z", model="c")))
+        (top,) = got["vendors"]["claude"]["top_sessions"]
+        self.assertEqual(
+            (top["first_call"], top["last_call"], top["models"]),
+            ("2040-01-01T00:00:01.000Z", "2040-01-01T00:00:03.000Z", ["a", "b", "c"]))
 
     def test_subagent_sessions_do_not_count_the_top_itself(self):
         got = self.build(

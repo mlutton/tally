@@ -46,7 +46,7 @@ ZERO: Counts = (0, 0, 0, 0, 0)
 REFUSAL_SENTENCES = {
     "UNFINISHED_WRITE": "no report was made; a writer stopped in the middle of a write, and the next ingest on this database repairs it.",
     "BUSY": "no report was made; another process holds the database locked.",
-    "INVALID_DATABASE": "no report was made; the file is not a tally database of this version, or a stored value is of the wrong type or shape.",
+    "INVALID_DATABASE": "no report was made; the database could not be read, or is not a tally database of this version.",
 }
 
 # The SQLite error names behind each word a failed read can earn.
@@ -64,7 +64,6 @@ class _Call(NamedTuple):
     source: Source
     session_key: str
     stamp: UTC
-    epoch: int
     model: str | None
     counts: Counts
 
@@ -108,13 +107,13 @@ def refusal_word(name: str | None) -> Reason:
 
 
 def build(
-    first: int, last: int, sessions: tuple[SessionRow, ...], turns: tuple[TurnRow, ...]
+    first: UTC, last: UTC, sessions: tuple[SessionRow, ...], turns: tuple[TurnRow, ...]
 ) -> JsonObject | Error:
-    """The report object for the range `first` (inclusive) to `last` (exclusive), built from every
-    stored session row and every stored turn row the shell hands over, in the order the shell reads
-    them. The range is one `admit_range` accepted. Every row is judged: a value of the wrong type or
-    shape is an `Error` carrying INVALID_DATABASE. Only calls inside the range count toward any figure;
-    the stored span of each vendor covers the whole database.
+    """The report object for the range `first` (inclusive) to `last` (exclusive), both canonical UTC
+    times, built from every stored session row and every stored turn row the shell hands over. Every
+    row is judged: a value of the wrong type or shape is an `Error` carrying INVALID_DATABASE. Only
+    calls inside the range count toward any figure; the stored span of each vendor covers the whole
+    database.
     """
     parents: dict[tuple[str, str], str | None] = {}
     for row in sessions:
@@ -130,12 +129,12 @@ def build(
         if isinstance(checked, Error):
             return checked
         stamps[checked.source].append(checked.stamp)
-        if first <= checked.epoch < last:
+        if first <= checked.stamp < last:  # canonical times sort as text
             calls.append(checked)
     return {
         "version": 1,
-        "from": _format(first),
-        "to": _format(last),
+        "from": first,
+        "to": last,
         "vendors": {vendor: _vendor_view(vendor, calls, stamps[vendor], parents) for vendor in VENDORS},
     }
 
@@ -143,21 +142,17 @@ def build(
 def _check_session(row: SessionRow) -> SessionRow | Error:
     """One stored session row, judged against the key forms this command knows."""
     source, key, parent = row
-    if source not in VENDORS:
+    if _key_parts(source, key) is None:
         return Error("INVALID_DATABASE")
-    if not _known_key(source, key):
-        return Error("INVALID_DATABASE")
-    if parent is not None and not _known_key(source, parent):
+    if parent is not None and _key_parts(source, parent) is None:
         return Error("INVALID_DATABASE")
     return row
 
 
 def _check_turn(row: TurnRow) -> _Call | Error:
-    """One stored turn row, judged and given the epoch seconds its time falls at."""
+    """One stored turn row, judged."""
     source, key, stamp, model, input_tokens, cache_read, cache_write, output, reasoning = row
-    if source not in VENDORS:
-        return Error("INVALID_DATABASE")
-    if not _known_key(source, key):
+    if _key_parts(source, key) is None:
         return Error("INVALID_DATABASE")
     checked = normalize_timestamp(stamp)
     if isinstance(checked, Error):
@@ -168,22 +163,26 @@ def _check_turn(row: TurnRow) -> _Call | Error:
     for count in counts:
         if not _count(count):
             return Error("INVALID_DATABASE")
-    return _Call(source, key, checked, _epoch(checked), model, counts)
+    return _Call(source, key, checked, model, counts)
 
 
-def _known_key(source: str, key: str) -> bool:
-    """True when `key` is a session key of `source` in a form this command knows: for Claude
-    `session:<id>` or `agent:<parent>:<agent>`, for Codex `thread:<id>`, with every component
-    non-empty and escaped.
+def _key_parts(source: Source, key: str) -> tuple[str, ...] | None:
+    """The one reader of stored session keys: the kind and the escaped ids of a key of `source`, or
+    None for a source or a form this command does not know. Claude has `session:<id>` and
+    `agent:<parent>:<agent>`, Codex has `thread:<id>`, each id non-empty and escaped as
+    `tally.core.identity` writes it.
     """
     if not isinstance(key, str):
-        return False
+        return None
     parts = key.split(":")
-    if source == "claude":
-        if parts[0] == "session" and len(parts) == 2:
-            return _escaped(parts[1])
-        return parts[0] == "agent" and len(parts) == 3 and _escaped(parts[1]) and _escaped(parts[2])
-    return parts[0] == "thread" and len(parts) == 2 and _escaped(parts[1])
+    ids = len(parts) - 1
+    known = (
+        (source == "claude" and ((parts[0] == "session" and ids == 1) or (parts[0] == "agent" and ids == 2)))
+        or (source == "codex" and parts[0] == "thread" and ids == 1)
+    )
+    if not known or not all(_escaped(component) for component in parts[1:]):
+        return None
+    return tuple(parts)
 
 
 def _escaped(component: str) -> bool:
@@ -208,65 +207,25 @@ def _count(value: Json) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= MAX_COUNT
 
 
-def _epoch(stamp: UTC) -> int:
-    """The epoch seconds a canonical UTC time falls at, milliseconds dropped. A canonical time is
-    judged before this runs, so every part is a number of the shape the format promises.
-    """
-    year, month, day = int(stamp[0:4]), int(stamp[5:7]), int(stamp[8:10])
-    hour, minute, second = int(stamp[11:13]), int(stamp[14:16]), int(stamp[17:19])
-    return _days_from_civil(year, month, day) * 86400 + hour * 3600 + minute * 60 + second
-
-
-def _format(seconds: int) -> UTC:
-    """The canonical UTC time `seconds` since the epoch falls at, milliseconds zero."""
-    days, rest = seconds // 86400, seconds % 86400
-    year, month, day = _civil_from_days(days)
-    hour, minute, second = rest // 3600, rest % 3600 // 60, rest % 60
-    return f"{year:04d}-{month:02d}-{day:02d}T{hour:02d}:{minute:02d}:{second:02d}.000Z"
-
-
-def _days_from_civil(year: int, month: int, day: int) -> int:
-    """The whole days from 1970-01-01 to the date, by integer arithmetic alone."""
-    year -= 1 if month <= 2 else 0
-    era = (year if year >= 0 else year - 399) // 400
-    year_of_era = year - era * 400
-    day_of_year = (153 * (month + (-3 if month > 2 else 9)) + 2) // 5 + day - 1
-    day_of_era = year_of_era * 365 + year_of_era // 4 - year_of_era // 100 + day_of_year
-    return era * 146097 + day_of_era - 719468
-
-
-def _civil_from_days(days: int) -> tuple[int, int, int]:
-    """The date `days` whole days from 1970-01-01, by integer arithmetic alone."""
-    shifted = days + 719468
-    era = (shifted if shifted >= 0 else shifted - 399) // 146097
-    day_of_era = shifted - era * 146097
-    year_of_era = (day_of_era - day_of_era // 1460 + day_of_era // 36524 - day_of_era // 146096) // 365
-    day_of_year = day_of_era - (365 * year_of_era + year_of_era // 4 - year_of_era // 100)
-    month_part = (5 * day_of_year + 2) // 153
-    day = day_of_year - (153 * month_part + 2) // 5 + 1
-    month = month_part + (3 if month_part < 10 else -9)
-    return (year_of_era + era * 400 + (1 if month <= 2 else 0), month, day)
-
-
 def _top_key(source: str, key: str, parents: dict[tuple[str, str], str | None]) -> str:
     """The session a key counts under. A Claude `agent:` key counts under its parent's `session:` key,
     whether that row is stored or not. A Codex key follows the stored parent keys to the last key with
     a session row; a key with no row of its own stands alone, and a loop ends at the smallest key in it.
     """
     if source == "claude":
-        parts = key.split(":")
+        parts = _key_parts(source, key)
         return f"session:{parts[1]}" if parts[0] == "agent" else key
     walked = [key]
-    with_row = key if (source, key) in parents else None
-    while with_row is not None:
-        parent = parents[(source, with_row)]
-        if parent is None:
+    top = key
+    while (source, top) in parents:
+        parent = parents[(source, top)]
+        if parent is None or (source, parent) not in parents:
             break
         if parent in walked:
             return min(walked[walked.index(parent) :])
         walked.append(parent)
-        with_row = parent if (source, parent) in parents else None
-    return with_row if with_row is not None else key
+        top = parent
+    return top
 
 
 def _vendor_view(
@@ -299,7 +258,7 @@ def _vendor_view(
         "last_stored_call": max(stamps) if stamps else None,
         "totals": _figures(len(views), len(mine), total),
         "models": models,
-        "top_sessions": [_top_entry(view) for view in views[:5]],
+        "top_sessions": [_top_entry(vendor, view) for view in views[:5]],
     }
 
 
@@ -364,14 +323,14 @@ def _model_row(model: str | None, sessions: int, calls: int, total: Counts) -> J
     return row
 
 
-def _top_entry(view: _TopView) -> JsonObject:
+def _top_entry(source: Source, view: _TopView) -> JsonObject:
     """One top session as the report names it: its key, its native id with the escaping undone, the
     span of its calls inside the range, its models sorted with the absent one last, its figures over
     itself and its subagents, and the number of subagent sessions under it.
     """
     return {
         "session_key": view.session_key,
-        "id": _id_of(view.session_key),
+        "id": _id_of(source, view.session_key),
         "first_call": view.first_call,
         "last_call": view.last_call,
         "models": list(view.models),
@@ -385,11 +344,11 @@ def _top_entry(view: _TopView) -> JsonObject:
     }
 
 
-def _id_of(key: str) -> str:
+def _id_of(source: Source, key: str) -> str:
     """The native id of a session key, with the escaping undone. Every key a top session carries is
     `session:<id>` or `thread:<id>`.
     """
-    return _unescaped(key.split(":", 1)[1])
+    return _unescaped(_key_parts(source, key)[1])
 
 
 def _unescaped(component: str) -> str:

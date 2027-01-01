@@ -174,6 +174,11 @@ def _quota(now: float) -> int:
     return 0
 
 
+def _time_text(seconds: int) -> str:
+    """Epoch seconds as the canonical UTC text the database holds. It reads no clock."""
+    return datetime.fromtimestamp(seconds, UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
 def _report_refuse(code: str) -> int:
     """Print the line of a report refusal: one line on standard error, and nothing on standard output."""
     print(report.refusal_line(code), file=sys.stderr)
@@ -182,15 +187,15 @@ def _report_refuse(code: str) -> int:
 
 def _report(db: str, first: int, last: int) -> int:
     """Admit the database, read every row of it in one read transaction, then build the report. The
-    database is opened read only; a missing file would be made here, and report makes nothing.
+    database is opened read only (`mode=ro`), which never creates a file.
     """
     try:
         target = ingest.database_path(db)
         plan = admit_database(ingest.report_facts(target))
     except OSError:
-        return _report_refuse("INVALID_DATABASE")
+        return _report_refuse(report.refusal_word(None))
     if not isinstance(plan, Open):
-        return _report_refuse("INVALID_DATABASE")
+        return _report_refuse(report.refusal_word(None))
     try:
         connection = store.connect_report(target)
         try:
@@ -202,7 +207,7 @@ def _report(db: str, first: int, last: int) -> int:
             connection.close()
     except sqlite3.Error as error:
         return _report_refuse(report.refusal_word(getattr(error, "sqlite_errorname", None)))
-    answer = report.build(first, last, sessions, turns)
+    answer = report.build(_time_text(first), _time_text(last), sessions, turns)
     if isinstance(answer, Error):
         return _report_refuse(answer.code)
     print(json.dumps(answer))

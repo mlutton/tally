@@ -28,8 +28,8 @@ TO = "2209593600"
 UNFINISHED_WRITE_LINE = ("report refused: UNFINISHED_WRITE: no report was made; a writer stopped in the "
                          "middle of a write, and the next ingest on this database repairs it.")
 BUSY_LINE = "report refused: BUSY: no report was made; another process holds the database locked."
-INVALID_DATABASE_LINE = ("report refused: INVALID_DATABASE: no report was made; the file is not a tally "
-                         "database of this version, or a stored value is of the wrong type or shape.")
+INVALID_DATABASE_LINE = ("report refused: INVALID_DATABASE: no report was made; the database could not be "
+                         "read, or is not a tally database of this version.")
 
 # The two fixtures' calls in the range 2040-01-01 to 2040-01-08, as one report.
 EXPECTED = {
@@ -72,7 +72,7 @@ EXPECTED = {
     },
 }
 
-# A writer that opens a transaction, dirties pages, then is killed before it commits.
+# A writer that opens a transaction, writes more than its cache holds, says so, then waits to be killed.
 WRITER = (
     "import sqlite3, time\n"
     "c = sqlite3.connect({db!r}, isolation_level=None)\n"
@@ -83,6 +83,7 @@ WRITER = (
     "input_tokens, cache_read_tokens, cache_write_tokens, output_tokens, reasoning_tokens) "
     "VALUES ('claude', 'session:base', ?, NULL, '2040-01-01T00:00:01.000Z', 'demo-c', 1, 0, 0, 1, 0)\", "
     "(f\"k{{i}}\",))\n"
+    "print('spilled', flush=True)\n"
     "time.sleep(60)\n"
 )
 
@@ -144,8 +145,26 @@ class TheCommand(Command):
     def test_a_file_that_is_not_a_database_is_refused(self):
         junk = self.work / "junk.db"
         junk.write_bytes(b"not a database at all" * 8)
+        before = self.digest(junk)
         result = self.run_report("--db", str(junk), "--from", FROM, "--to", TO)
         self.assert_refused(result, INVALID_DATABASE_LINE)
+        self.assertEqual(self.digest(junk), before)
+
+    def test_another_version_and_a_symlinked_database_are_refused(self):
+        self.fill()
+        link = self.work / "link.db"
+        link.symlink_to(self.db)
+        before = self.digest(self.db)
+        self.assert_refused(
+            self.run_report("--db", str(link), "--from", FROM, "--to", TO), INVALID_DATABASE_LINE
+        )
+        self.assertEqual(self.digest(self.db), before)
+        self.change(self.db, "PRAGMA user_version = 2")
+        before = self.digest(self.db)
+        self.assert_refused(
+            self.run_report("--db", str(self.db), "--from", FROM, "--to", TO), INVALID_DATABASE_LINE
+        )
+        self.assertEqual(self.digest(self.db), before)
 
     def test_a_database_of_the_wrong_shape_is_refused(self):
         wrong = self.work / "wrong.db"
@@ -157,8 +176,10 @@ class TheCommand(Command):
             connection.commit()
         finally:
             connection.close()
+        before = self.digest(wrong)
         result = self.run_report("--db", str(wrong), "--from", FROM, "--to", TO)
         self.assert_refused(result, INVALID_DATABASE_LINE)
+        self.assertEqual(self.digest(wrong), before)
 
     def test_a_stored_value_of_the_wrong_shape_is_refused(self):
         statements = ("UPDATE turns SET input_tokens = -1",
@@ -170,8 +191,10 @@ class TheCommand(Command):
                 db = self.work / f"t{number}.db"
                 self.fill(db=db)
                 self.change(db, statement)
+                before = self.digest(db)
                 result = self.run_report("--db", str(db), "--from", FROM, "--to", TO)
                 self.assert_refused(result, INVALID_DATABASE_LINE)
+                self.assertEqual(self.digest(db), before)
 
     def test_a_refused_file_leaves_no_record(self):
         self.put("base.jsonl", self.baseline_bytes())
@@ -199,11 +222,13 @@ class TheUsage(Command):
                  ("--db", str(self.db), "--from", "0", "--to", "253402300800"),
                  ("--db", str(self.db), "--fr", FROM, "--to", TO),
                  ("--db", str(self.db), "--from", FROM, "--to", TO, "--extra", "1"))
+        before = self.digest(self.db)
         for number, arguments in enumerate(cases):
             with self.subTest(number=number):
                 result = self.run_report(*arguments)
                 self.assertEqual((result.returncode, result.stdout), (2, ""), result.stderr)
                 self.assertNotIn("invalid choice", result.stderr, result.stderr)
+                self.assertEqual(self.digest(self.db), before)
 
 
 class TheLocks(Command):
@@ -232,24 +257,27 @@ class TheLocks(Command):
         self.fill()
         db = str(self.db)
         journal = db + "-journal"
+        committed = self.digest(self.db)
         env = environment.git_environment(os.environ, os.devnull)
-        proc = subprocess.Popen([sys.executable, "-B", "-c", WRITER.format(db=db)], env=env)
+        proc = subprocess.Popen(
+            [sys.executable, "-B", "-c", WRITER.format(db=db)], env=env, stdout=subprocess.PIPE, text=True
+        )
         try:
-            deadline = time.time() + 30
-            while time.time() < deadline and not os.path.exists(journal):
-                time.sleep(0.05)
-            self.assertTrue(os.path.exists(journal), "the writer never opened its journal")
+            self.assertEqual(proc.stdout.readline(), "spilled\n")
+        finally:
             proc.send_signal(signal.SIGKILL)
             proc.wait(timeout=30)
-        finally:
-            if proc.poll() is None:
-                proc.kill()
-                proc.wait(timeout=30)
-        before = self.digest(self.db)
+            proc.stdout.close()
+        before = (self.digest(self.db), self.digest(Path(journal)))
+        self.assertNotEqual(before[0], committed, "the writer never wrote into the database file")
         result = self.run_report("--db", db, "--from", FROM, "--to", TO)
         self.assert_refused(result, UNFINISHED_WRITE_LINE)
-        self.assertTrue(os.path.exists(journal), "the refused read cleaned the journal up")
-        self.assertEqual(self.digest(self.db), before)
+        self.assertEqual((self.digest(self.db), self.digest(Path(journal))), before)
+        again = self.ingest()
+        self.assertEqual(again.returncode, 0, again.stderr)
+        answered = self.run_report("--db", db, "--from", FROM, "--to", TO)
+        self.assertEqual((answered.returncode, answered.stderr), (0, ""))
+        self.assertEqual(json.loads(answered.stdout)["vendors"]["claude"]["totals"]["calls"], 1)
 
 
 class TheFixtures(Command):
