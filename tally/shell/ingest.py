@@ -362,7 +362,7 @@ def _open_source(source: Source, path: Path) -> tuple[BinaryIO, bool]:
     except FileNotFoundError:
         path = path.with_name(other_form(path.name))
         handle = _open_for_reading(path)
-    return handle, path.name.endswith(".zst")
+    return handle, plain_name(path.name) != path.name
 
 
 def _unpack(handle: BinaryIO) -> bytes:
