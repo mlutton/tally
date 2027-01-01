@@ -174,7 +174,7 @@ All times below are TEXT in normalized UTC `YYYY-MM-DDTHH:MM:SS.sssZ`. Native id
 | device, inode | INTEGER NOT NULL. The identity of the open source file. |
 | next_offset | INTEGER NOT NULL. Byte offset directly after the last committed newline. |
 | head_sha256, tail_sha256 | TEXT NOT NULL. SHA-256 of first and last min(4096, next_offset) bytes of the committed prefix. |
-| observed_size, observed_mtime_ns | INTEGER NOT NULL. Snapshot size and observed modification time used to detect same-size edits. |
+| observed_size, observed_mtime_ns | INTEGER NOT NULL. Snapshot size and observed modification time used to detect same-size edits. [built] For a compressed file the size is of the unpacked bytes and the time is the `.zst` file's; for Codex the time is not compared. |
 | context_json | TEXT NOT NULL. Canonical JSON object mapping Codex turn ids to model names. Empty object for Claude. UTF-8 limit 4 MiB, checked before storing. No other context values. |
 | ingested_at | TEXT NOT NULL. UTC shell clock sample supplied per command, written with file progress. No-op reads with unchanged stored facts leave the row untouched. |
 
