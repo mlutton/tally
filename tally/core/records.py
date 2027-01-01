@@ -262,8 +262,10 @@ def other_form(name: str) -> str:
 
 
 def read_day_folder(names: list[str]) -> DayFolder:
-    """The session files among the regular files of one day folder, and the rollout files of a form that
-    is not read. The one reader of rollout file names. Where both forms are there, the plain one is read.
+    """The session files among the regular files of one day folder, or of the archive folder, and the
+    rollout files of a form that is not read. The one reader of which names are rollout files; `reverted_ids`
+    and `archived_place` read the ids and the date of a name it gives. Where both forms are there, the plain
+    one is read.
     """
     forms = {}
     unread = []

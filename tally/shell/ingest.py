@@ -145,8 +145,10 @@ def archive_facts(archive: str, database: str) -> ArchiveFacts:
         mode = os.lstat(Path(archive)).st_mode  # Path drops a trailing slash, which would follow a link
     except FileNotFoundError:
         return ArchiveFacts(False, True, False, False, False)
-    except NotADirectoryError:
-        return ArchiveFacts(False, False, False, False, False)
+    except OSError as error:
+        if error.errno not in ABSENT_ERRORS:
+            raise
+        return ArchiveFacts(False, False, False, False, False)  # a step of the path is no folder
     holds_database = Path(database).is_relative_to(os.path.realpath(archive))
     return ArchiveFacts(False, False, stat.S_ISLNK(mode), stat.S_ISDIR(mode), holds_database)
 

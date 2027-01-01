@@ -26,7 +26,6 @@ from typing import NamedTuple
 from tally.core.records import (
     Counts,
     Error,
-    ID_CHARS,
     Json,
     JsonObject,
     Reason,
@@ -34,6 +33,7 @@ from tally.core.records import (
     UTC,
     MAX_COUNT,
     normalize_timestamp,
+    reverted_ids,
     valid_text,
 )
 
@@ -193,9 +193,9 @@ def _key_parts(source: Source, key: str) -> tuple[str, ...] | None:
 
 
 def _reverted_pair(thread: str, rollout: str) -> bool:
-    """True when the two escaped ids could come from a name `reverted_ids` reads: 36 characters each, unlike."""
-    first, second = _unescaped(thread), _unescaped(rollout)
-    return len(first) == ID_CHARS and len(second) == ID_CHARS and first != second
+    """True when the two escaped ids could come from a name `reverted_ids` reads."""
+    ids = (_unescaped(thread), _unescaped(rollout))
+    return reverted_ids("_".join(ids)) == ids
 
 
 def _thread_key(source: Source, key: str) -> str:

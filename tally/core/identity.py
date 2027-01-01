@@ -39,7 +39,7 @@ def session_identity(
         if ids is not None:
             key = f"thread:{_escape(ids[0])}:{_escape(ids[1])}"
             if stored_key is None or stored_key == key:
-                if thread != ids[0]:
+                if thread != ids[0] or not valid_text(ids[1]):  # a file name need not hold text
                     return Error("INVALID_IDENTITY")
                 return SessionIdentity(key, parent)
         return SessionIdentity(f"thread:{_escape(thread)}", parent)

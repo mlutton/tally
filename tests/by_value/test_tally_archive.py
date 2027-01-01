@@ -6,6 +6,7 @@ A test of unchanged behaviour says "pins" in its name.
 import json
 import os
 import sqlite3
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -60,7 +61,12 @@ class Places(unittest.TestCase):
 
     def test_the_place_is_the_path_the_root_listing_gives(self):
         self.assertTrue(hasattr(records, "archived_place"), "records.archived_place is missing")
-        self.assertEqual(Path(records.archived_place(ORIGINAL)).parts, ("2040", "01", "01", ORIGINAL))
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "2040" / "01" / "01" / ORIGINAL
+            path.parent.mkdir(parents=True)
+            path.write_bytes(b"")
+            listed = [found.relative_to(folder) for found, _ in ingest.discover_files(Path(folder), "codex")]
+        self.assertEqual(listed, [Path(records.archived_place(ORIGINAL))])
 
     def test_the_listing_under_the_root_wins(self):
         self.assertTrue(hasattr(records, "archived_only"), "records.archived_only is missing")
@@ -243,7 +249,12 @@ class TwoPlaces(Archive):
         file.write_bytes(b"x")
         link = self.work / "link"
         link.symlink_to(self.archive)
-        for name, archive in (("a link", link), ("a file", file), ("empty", ""), ("a file step", file / "x")):
+        loop = self.work / "loop"
+        loop.symlink_to(loop)
+        for name, archive in (
+            ("a link", link), ("a file", file), ("empty", ""), ("a file step", file / "x"),
+            ("a looping step", loop / "x"),
+        ):
             with self.subTest(name):
                 result = self.run_codex(archive=archive)
                 self.assertEqual((result.returncode, result.stdout), (1, ""), result.stderr)
@@ -329,6 +340,20 @@ class Reverted(Archive):
                 result = self.run_codex()
                 self.finished_with(result, 1, 0, {"INVALID_IDENTITY": 1})
                 self.assertEqual(self.keys(), [])
+
+    def test_a_rollout_id_that_is_not_text_is_refused_and_the_rest_are_stored(self):
+        for name, rollout_id in (("not UTF-8", "\udcff" * 36), ("a newline", "\n" * 36)):
+            with self.subTest(name):
+                layout = records.Layout("codex_rollout", f"{ID_A}_{rollout_id}", None, None)
+                facts = records.IdentityFacts(ID_A, None, None, False, None)
+                verdict = identity.session_identity("codex", layout, facts)
+                self.assertEqual(verdict, records.Error("INVALID_IDENTITY"))
+        self.day(ORIGINAL, rollout(ID_A))
+        self.archived(os.fsdecode(f"rollout-2040-01-02T00-00-00-{ID_A}_".encode() + b"\xff" * 36 + b".jsonl"),
+                      rollout(ID_A, "r2"))
+        result = self.run_codex()
+        self.finished_with(result, 2, 1, {"INVALID_IDENTITY": 1})
+        self.assertEqual(self.keys(), [THREAD])
 
     def test_one_stored_under_the_thread_key_grows_under_it(self):
         path = self.day(ORIGINAL, rollout(ID_A))
