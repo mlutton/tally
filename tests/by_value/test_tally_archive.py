@@ -137,13 +137,13 @@ class Grouping(unittest.TestCase):
         sessions = (("codex", PART, None), ("codex", "thread:c", THREAD))
         self.assertEqual(self.summary(self.build(sessions, (PART, "thread:c"))), [(THREAD, ID_A, 2, 1)])
 
-    def test_a_two_id_key_holds_two_unlike_ids_of_36_characters(self):
+    def test_a_two_id_key_holds_two_unlike_ids_of_36_characters_pins_behaviour(self):
         for key in (f"thread:{ID_A}:{ID_A}", f"thread:{ID_A}:z", f"thread:a:{ID_B}", f"thread:{ID_A}:{ID_B}:{ID_C}"):
             with self.subTest(key):
                 answer = report.build("a", "b", (("codex", key, None),), ())
                 self.assertEqual(answer, records.Error("INVALID_DATABASE"))
 
-    def test_a_parent_key_that_is_not_a_thread_is_refused(self):
+    def test_a_parent_key_that_is_not_a_thread_is_refused_pins_behaviour(self):
         for parent in (PART, "nonsense"):
             with self.subTest(parent):
                 answer = report.build("a", "b", (("codex", "thread:c", parent),), ())
