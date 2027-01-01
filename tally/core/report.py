@@ -5,6 +5,10 @@ The module holds every rule and makes no change anywhere: no file is opened, no 
 clock is consulted and nothing is printed. The shell hands over the rows it read and receives the JSON
 object of the success line, or an `Error` whose code is one of this module's three refusal words.
 
+A reverted thread's later file is stored as `thread:<thread>:<rollout>`. Before any grouping, every such
+row is read as part of `thread:<thread>`: one thread, whether or not a `thread:<thread>` row is stored. Its
+parent key is that of the `thread:<thread>` row, else that of the first part in session-key order that has one.
+
 A session means a top session with its subagents. A Claude key of the form `agent:<parent>:<agent>`
 counts under `session:<parent>`, whether that row is stored or not. A Codex key follows the stored
 parent keys to the last key with a session row; a key with no row of its own stands alone, and a loop
@@ -22,6 +26,7 @@ from typing import NamedTuple
 from tally.core.records import (
     Counts,
     Error,
+    ID_CHARS,
     Json,
     JsonObject,
     Reason,
@@ -115,13 +120,11 @@ def build(
     calls inside the range count toward any figure; the stored span of each vendor covers the whole
     database.
     """
-    parents: dict[tuple[str, str], str | None] = {}
     for row in sessions:
         checked = _check_session(row)
         if isinstance(checked, Error):
             return checked
-        source, key, parent = checked
-        parents[(source, key)] = parent
+    parents = _thread_parents(sessions)
     stamps: dict[str, list[UTC]] = {vendor: [] for vendor in VENDORS}
     calls: list[_Call] = []
     for row in turns:
@@ -130,7 +133,8 @@ def build(
             return checked
         stamps[checked.source].append(checked.stamp)
         if first <= checked.stamp < last:  # canonical times sort as text
-            calls.append(checked)
+            thread = _thread_key(checked.source, checked.session_key)
+            calls.append(_Call(checked.source, thread, checked.stamp, checked.model, checked.counts))
     return {
         "version": 1,
         "from": first,
@@ -144,7 +148,8 @@ def _check_session(row: SessionRow) -> SessionRow | Error:
     source, key, parent = row
     if _key_parts(source, key) is None:
         return Error("INVALID_DATABASE")
-    if parent is not None and _key_parts(source, parent) is None:
+    # A parent is a thread, never one file of it.
+    if parent is not None and (_key_parts(source, parent) is None or _thread_key(source, parent) != parent):
         return Error("INVALID_DATABASE")
     return row
 
@@ -169,8 +174,8 @@ def _check_turn(row: TurnRow) -> _Call | Error:
 def _key_parts(source: Source, key: str) -> tuple[str, ...] | None:
     """The one reader of stored session keys: the kind and the escaped ids of a key of `source`, or
     None for a source or a form this command does not know. Claude has `session:<id>` and
-    `agent:<parent>:<agent>`, Codex has `thread:<id>`, each id non-empty and escaped as
-    `tally.core.identity` writes it.
+    `agent:<parent>:<agent>`, Codex has `thread:<id>` and `thread:<id>:<rollout>`, each id non-empty and
+    escaped as `tally.core.identity` writes it; the two ids of the last form are 36 characters and unlike.
     """
     if not isinstance(key, str):
         return None
@@ -178,11 +183,44 @@ def _key_parts(source: Source, key: str) -> tuple[str, ...] | None:
     ids = len(parts) - 1
     known = (
         (source == "claude" and ((parts[0] == "session" and ids == 1) or (parts[0] == "agent" and ids == 2)))
-        or (source == "codex" and parts[0] == "thread" and ids == 1)
+        or (source == "codex" and parts[0] == "thread" and ids in (1, 2))
     )
     if not known or not all(_escaped(component) for component in parts[1:]):
         return None
+    if source == "codex" and ids == 2 and not _reverted_pair(parts[1], parts[2]):
+        return None
     return tuple(parts)
+
+
+def _reverted_pair(thread: str, rollout: str) -> bool:
+    """True when the two escaped ids could come from a name `reverted_ids` reads: 36 characters each, unlike."""
+    first, second = _unescaped(thread), _unescaped(rollout)
+    return len(first) == ID_CHARS and len(second) == ID_CHARS and first != second
+
+
+def _thread_key(source: Source, key: str) -> str:
+    """The key a checked session key is read as: one file of a reverted Codex thread, `thread:<id>:<rollout>`,
+    is the thread, `thread:<id>`. Every other key is itself.
+    """
+    parts = _key_parts(source, key)
+    return f"thread:{parts[1]}" if source == "codex" and len(parts) == 3 else key
+
+
+def _thread_parents(sessions: tuple[SessionRow, ...]) -> dict[tuple[str, str], str | None]:
+    """The parent of each session of checked rows, the files of a reverted thread read as one: that of the
+    thread's own row, else that of the first part in session-key order that has one.
+    """
+    parents: dict[tuple[str, str], str | None] = {}
+    # The thread's own row sorts before its parts, so the first parent met is the one to keep.
+    for source, key, parent in sorted(sessions, key=_session_order):
+        thread = (source, _thread_key(source, key))
+        if parents.get(thread) is None:
+            parents[thread] = parent
+    return parents
+
+
+def _session_order(row: SessionRow) -> tuple[str, str]:
+    return (row[0], row[1])
 
 
 def _escaped(component: str) -> bool:

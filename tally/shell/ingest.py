@@ -44,6 +44,7 @@ from tally.core.progress import (
 from tally.core.records import (
     UTC,
     AgentInvocation,
+    ArchiveFacts,
     Call,
     ChangedFile,
     ClaudeCall,
@@ -66,7 +67,8 @@ from tally.core.records import (
     Source,
     StopBeforeLine,
     Summary,
-    admit_file_name,
+    archived_only,
+    archived_place,
     decode_line,
     other_form,
     plain_name,
@@ -93,6 +95,13 @@ ABSENT_ERRORS = (errno.ENOENT, errno.ENOTDIR, errno.ELOOP, errno.ENAMETOOLONG)
 class FileResult(NamedTuple):
     inserted_turns: int
     pending: bool
+
+
+class SourceFile(NamedTuple):
+    path: Path
+    layout: Layout
+    key_path: Path | None  # the path the file is known by, when that is not where it is
+    refusal: Error | None  # a file that is refused without being opened
 
 
 class Refused(Exception):
@@ -124,6 +133,22 @@ def root_facts(root: str) -> RootFacts:
     except (FileNotFoundError, NotADirectoryError):
         return RootFacts(False, False)
     return RootFacts(stat.S_ISLNK(mode), stat.S_ISDIR(mode))
+
+
+def archive_facts(archive: str, database: str) -> ArchiveFacts:
+    """What is at the archive path itself. `database` is from `database_path`. Only nothing at the path is
+    missing; a step that is not a folder is something that is not a folder.
+    """
+    if not archive:
+        return ArchiveFacts(True, False, False, False, False)
+    try:
+        mode = os.lstat(Path(archive)).st_mode  # Path drops a trailing slash, which would follow a link
+    except FileNotFoundError:
+        return ArchiveFacts(False, True, False, False, False)
+    except NotADirectoryError:
+        return ArchiveFacts(False, False, False, False, False)
+    holds_database = Path(database).is_relative_to(os.path.realpath(archive))
+    return ArchiveFacts(False, False, stat.S_ISLNK(mode), stat.S_ISDIR(mode), holds_database)
 
 
 def database_path(db: str) -> str:
@@ -245,6 +270,30 @@ def _codex_rollouts(root: Path, unread: list[Path] | None) -> Iterator[tuple[Pat
     found.sort(key=lambda item: os.fsencode(item[0].relative_to(root)))
     for plain, path in found:
         yield path, Layout("codex_rollout", plain.name.removesuffix(".jsonl"), None, None)
+
+
+def list_sources(root: Path, source: Source, unread: list[Path], archive: Path | None = None) -> list[SourceFile]:
+    """The files of one run in order: those `discover_files` finds and, with an archive folder (Codex), its
+    rollout files that no file under the root has the name of. An archived file is listed and keyed as the
+    path it would have under the root; one whose name gives no date sorts by its name and is refused.
+    """
+    found = [SourceFile(path, layout, None, None) for path, layout in discover_files(root, source, unread)]
+    if archive is None:
+        return found
+    with os.scandir(archive) as entries:
+        day = read_day_folder([entry.name for entry in entries if entry.is_file(follow_symlinks=False)])
+    unread.extend(archive / name for name in day.unread)
+    ordered = [((item.path.parent / plain_name(item.path.name)).relative_to(root), item) for item in found]
+    under_root = tuple(relative.name for relative, _ in ordered)
+    for plain, name in archived_only(under_root, day.sessions):
+        layout = Layout("codex_rollout", plain.removesuffix(".jsonl"), None, None)
+        place = archived_place(plain)
+        if isinstance(place, Error):
+            ordered.append((Path(plain), SourceFile(archive / name, layout, None, place)))
+        else:
+            ordered.append((Path(place), SourceFile(archive / name, layout, root / place, None)))
+    ordered.sort(key=lambda entry: os.fsencode(entry[0]))
+    return [item for _, item in ordered]
 
 
 def _open_if_regular(path: Path) -> BinaryIO | None:
@@ -453,6 +502,7 @@ def _read_file(
     compressed: bool,
     now: UTC,
     scans: dict[Path, tuple[AgentInvocation, ...]],
+    key_path: Path,
 ) -> FileResult:
     """One file's reads and writes, inside the caller's transaction.
 
@@ -466,10 +516,9 @@ def _read_file(
     if compressed:
         data = _unpack(handle)
         handle, size = io.BytesIO(data), len(data)
-    file_key = _file_key(source, path)
+    file_key = _file_key(source, key_path)
     saved = sql.saved_progress(store, source, file_key)
     saved_key, progress = (None, None) if saved is None else saved
-    _unwrap(admit_file_name(source, layout.file_stem, saved is not None))
     observed = ObservedFile(
         file_key,
         facts.st_dev,
@@ -517,7 +566,7 @@ def _read_file(
             raise Refused("INVALID_IDENTITY")
         if not isinstance(projected, (Session, ClaudeCall, CodexCall)):
             raise Refused("INVALID_LINE")  # no other kind of record is handled yet
-        identity = _unwrap(session_identity(source, layout, _identity_facts(projected)))
+        identity = _unwrap(session_identity(source, layout, _identity_facts(projected), saved_key))
         _unwrap(agree_session(None if session is None else session.key, identity))
         if session is None:
             _unwrap(claim_session(sql.session_file_key(store, source, identity.key), file_key))
@@ -567,13 +616,16 @@ def ingest_file(
     layout: Layout,
     now: UTC,
     scans: dict[Path, tuple[AgentInvocation, ...]],
+    key_path: Path | None = None,
 ) -> FileResult | Error:
-    """Store one file in one transaction: all of it, or nothing when it is refused."""
+    """Store one file in one transaction: all of it, or nothing when it is refused. `key_path` is the path
+    the file is known by, when it is read from somewhere else (an archived Codex file).
+    """
     sql.begin(store)
     try:
         handle, compressed = _open_source(source, path)
         with handle:
-            result = _read_file(store, source, path, layout, handle, compressed, now, scans)
+            result = _read_file(store, source, path, layout, handle, compressed, now, scans, key_path or path)
         sql.commit(store)
     except Refused as refused:
         return Error(refused.code)

@@ -1,4 +1,5 @@
-"""`python3 -m tally.shell.cli ingest --source claude|codex --root <folder> --db <database>`
+"""`python3 -m tally.shell.cli ingest --source claude|codex --root <folder> --db <database>`, with
+`--source codex` also `[--archive <folder>]`, the folder of archived sessions
 `python3 -m tally.shell.cli quota --now <epoch seconds>`, with the request on standard input
 `python3 -m tally.shell.cli report --db <database> --from <epoch seconds> --to <epoch seconds>`
 
@@ -23,7 +24,8 @@ Exit codes:
   1  refused. ingest: the run stopped; the last line on standard error gives the reason word and the file's
      number (0 before the first). quota: the line gives the refusal word. report: the line gives the refusal word
   2  usage: a flag missing, repeated, abbreviated or unknown, or a value that is not accepted (an unknown
-     source, a --now that is not a finite number, a --from or --to that is not an integer second in range)
+     source, --archive with claude, a --now that is not a finite number, a --from or --to that is not an integer
+     second in range)
   3  ingest: the run reached the end and at least one file was refused
 """
 
@@ -36,12 +38,13 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from tally.core import quota_request, report
-from tally.core.admission import admit_database, admit_schema, admit_source
+from tally.core.admission import admit_archive, admit_database, admit_schema, admit_source
 from tally.core.records import (
     Create,
     DatabaseFacts,
     Error,
     Open,
+    Read,
     Reason,
     exit_code,
     files_own_refusal,
@@ -59,6 +62,7 @@ def _arguments(argv: list[str]) -> argparse.Namespace:
     ingest_command.add_argument("--source", action="append", required=True, choices=("claude", "codex"))
     ingest_command.add_argument("--root", action="append", required=True)
     ingest_command.add_argument("--db", action="append", required=True)
+    ingest_command.add_argument("--archive", action="append")
     quota_command = commands.add_parser("quota", allow_abbrev=False, help="say how fast a usage quota is used up")
     quota_command.add_argument("--now", action="append", required=True, type=float)
     report_command = commands.add_parser("report", allow_abbrev=False, help="summarise the calls stored in a range")
@@ -77,6 +81,12 @@ def _arguments(argv: list[str]) -> argparse.Namespace:
         if len(values) != 1:
             command.error(f"--{name} may be given only once")
         setattr(arguments, name, values[0])
+    if arguments.command == "ingest" and arguments.archive is not None:
+        if len(arguments.archive) != 1:
+            command.error("--archive may be given only once")
+        if arguments.source != "codex":
+            command.error("--archive is for --source codex")
+        arguments.archive = arguments.archive[0]
     if arguments.command == "quota" and not math.isfinite(arguments.now):
         command.error("--now must be a finite number")
     if arguments.command == "report" and not report.admit_range(getattr(arguments, "from"), arguments.to):
@@ -98,8 +108,8 @@ def _admit_opened(connection: sqlite3.Connection) -> Error | None:
     return admit_schema(store.tables(connection))
 
 
-def _ingest(source: str, root: str, db: str, now: str) -> int:
-    """Admit the source, then the database, list the files, then store them one at a time."""
+def _ingest(source: str, root: str, db: str, now: str, archive: str | None) -> int:
+    """Admit the source, then the database and the archive, list the files, then store them one at a time."""
     ordinal = 0
     try:
         refused = admit_source(source, ingest.root_facts(root))
@@ -112,8 +122,15 @@ def _ingest(source: str, root: str, db: str, now: str) -> int:
             return _refuse("INVALID_DATABASE", ordinal)
         if isinstance(plan, Error):
             return _refuse(plan.code, ordinal)
+        folder = None
+        if archive is not None:
+            verdict = admit_archive(ingest.archive_facts(archive, target))
+            if isinstance(verdict, Error):
+                return _refuse(verdict.code, ordinal)
+            if isinstance(verdict, Read):
+                folder = Path(archive)
         unread = []
-        files = list(ingest.discover_files(Path(root), source, unread))
+        files = ingest.list_sources(Path(root), source, unread, folder)
         connection = store.connect(target, create=isinstance(plan, Create))
         try:
             if isinstance(plan, Create):
@@ -126,9 +143,9 @@ def _ingest(source: str, root: str, db: str, now: str) -> int:
             inserted = pending = 0
             refused_words = []
             scans = {}  # each parent file's invocations, for this run
-            for ordinal, (path, layout) in enumerate(files, start=1):
+            for ordinal, (path, layout, key_path, refusal) in enumerate(files, start=1):
                 try:
-                    result = ingest.ingest_file(connection, source, path, layout, now, scans)
+                    result = refusal or ingest.ingest_file(connection, source, path, layout, now, scans, key_path)
                 except OSError:
                     result = Error("IO_ERROR")  # the file's transaction is already rolled back
                 if isinstance(result, Error):
@@ -221,7 +238,7 @@ def main(argv: list[str]) -> int:
     if arguments.command == "report":
         return _report(arguments.db, getattr(arguments, "from"), arguments.to)
     now = datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")  # the one clock sample
-    return _ingest(arguments.source, arguments.root, arguments.db, now)
+    return _ingest(arguments.source, arguments.root, arguments.db, now, arguments.archive)
 
 
 if __name__ == "__main__":

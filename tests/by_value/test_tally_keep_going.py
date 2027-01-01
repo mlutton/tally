@@ -290,22 +290,22 @@ class RevertedThreads(Keep):
         path.write_bytes(data)
         return path
 
-    def test_a_two_id_file_not_stored_is_refused_and_the_others_are_stored(self):
+    def test_a_two_id_file_not_stored_is_stored_as_its_own_session(self):
         self.day(TWO_IDS, rollout(ID_A, "r2"))
         self.day("rollout-z.jsonl", rollout("z"))
         result = self.ingest(source="codex")
-        self.finished_with(result, 2, 1, {"INVALID_IDENTITY": 1})
-        self.assertEqual(self.keys(), ["thread:z"])
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        self.assertEqual(self.keys(), [f"thread:{ID_A}:{ID_B}", "thread:z"])
 
-    def test_it_is_refused_also_when_its_original_was_refused_on_that_run(self):
+    def test_it_is_stored_also_when_its_original_was_refused_on_that_run(self):
         original = self.day(ONE_ID, b"{\n")
         self.day(TWO_IDS, rollout(ID_A, "r2"))
         result = self.ingest(source="codex")
-        self.finished_with(result, 2, 0, {"INVALID_LINE": 1, "INVALID_IDENTITY": 1})
+        self.finished_with(result, 2, 1, {"INVALID_LINE": 1})
         original.write_bytes(rollout(ID_A))
         result = self.ingest(source="codex")
-        self.finished_with(result, 2, 1, {"INVALID_IDENTITY": 1})
-        self.assertEqual(self.keys(), [f"thread:{ID_A}"])
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        self.assertEqual(self.keys(), [f"thread:{ID_A}", f"thread:{ID_A}:{ID_B}"])
 
     def test_one_already_stored_grows_under_its_stored_key_pins_behaviour(self):
         path = self.day(ONE_ID, rollout(ID_A))
