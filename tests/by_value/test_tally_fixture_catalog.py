@@ -198,7 +198,8 @@ class Expectations(unittest.TestCase):
             ("a boolean offset", lambda made: made["cases"][0]["steps"][0]["sessions"][0].update(next_offset=True)),
             ("a count in words", lambda made: made["cases"][0]["steps"][0]["turns"][0].update(counts=["4", 2, 1, 3, 1])),
             ("a refused file named", lambda made: made["cases"][0]["steps"][1].update(
-                run={"exit": 1, "refusal": "CHANGED_FILE", "file": "grow.jsonl"})),
+                run={"exit": 3, "refusal": "CHANGED_FILE", "file": "grow.jsonl", "files": 1,
+                     "inserted_turns": 0, "pending_files": 0})),
         ):
             with self.subTest(name):
                 made = json.loads(json.dumps(good))
@@ -405,9 +406,10 @@ class HelperFailures(examples.Examples):
                 self.assertIn(f"sessions row 1: ingested_at is '{when}'", message)
 
     def test_a_step_that_should_be_refused_and_is_accepted_fails(self):
-        refused = self.again | {"run": {"exit": 1, "refusal": "CHANGED_FILE", "file": 1}}
+        run = {"exit": 3, "refusal": "CHANGED_FILE", "file": 1, "files": 1, "inserted_turns": 0, "pending_files": 0}
+        refused = self.again | {"run": run}
         message = self.failure(self.check_step, "claude", refused, self.root_used, self.db_used)
-        self.assertIn("exit 0, expected 1", message)
+        self.assertIn("exit 0, expected 3", message)
 
     def test_the_options_reach_the_step(self):
         message = self.failure(lambda: self.check_case("baseline-single", "claude", self.case, model="other"))
@@ -651,10 +653,11 @@ class Judging(unittest.TestCase):
     def test_each_wrong_exit_or_output(self):
         accepted = {"exit": 0, "files": 1, "inserted_turns": 1, "pending_files": 0}
         printed = '{"files": 1, "inserted_turns": 1, "pending_files": 0}\n'
-        refused = {"exit": 1, "refusal": "CHANGED_FILE", "file": 1}
+        refused = {"exit": 3, "refusal": "CHANGED_FILE", "file": 1, "files": 1, "inserted_turns": 0, "pending_files": 0}
         line = "ingest refused: CHANGED_FILE file=1: a fix.\n"
+        counted = '{"files": 1, "inserted_turns": 0, "pending_files": 0, "refused_files": {"CHANGED_FILE": 1}}\n'
         self.assertEqual(examples.run_faults(accepted, 0, printed, ""), [])
-        self.assertEqual(examples.run_faults(refused, 1, "", line), [])
+        self.assertEqual(examples.run_faults(refused, 3, counted, line), [])
         for name, run, returncode, stdout, stderr in (
             ("accepted, wrong exit", accepted, 1, printed, ""),
             ("accepted, something on standard error", accepted, 0, printed, "warning\n"),
@@ -663,11 +666,12 @@ class Judging(unittest.TestCase):
             ("accepted, a count with a fraction", accepted, 0, printed.replace('"files": 1', '"files": 1.0'), ""),
             ("accepted, not JSON", accepted, 0, "done\n", ""),
             ("accepted, no newline", accepted, 0, printed.rstrip(), ""),
-            ("refused, wrong exit", refused, 2, "", line),
-            ("refused, something on standard output", refused, 1, printed, line),
-            ("refused, another word", refused, 1, "", line.replace("CHANGED_FILE", "CONFLICT")),
-            ("refused, another file", refused, 1, "", line.replace("file=1", "file=2")),
-            ("refused, a second line", refused, 1, "", line + "more\n"),
+            ("refused, wrong exit", refused, 2, counted, line),
+            ("refused, another success line", refused, 3, printed, line),
+            ("refused, no success line", refused, 3, "", line),
+            ("refused, another word", refused, 3, counted, line.replace("CHANGED_FILE", "CONFLICT")),
+            ("refused, another file", refused, 3, counted, line.replace("file=1", "file=2")),
+            ("refused, a second line", refused, 3, counted, line + "more\n"),
         ):
             with self.subTest(name):
                 self.assertEqual(len(examples.run_faults(run, returncode, stdout, stderr)), 1)

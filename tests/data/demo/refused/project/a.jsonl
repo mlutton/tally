@@ -1,0 +1,1 @@
+{"type":"assistant","sessionId":"a","timestamp":"2040-01-01T00:00:01.000Z","message":{"id":"m1","model":"demo-c","usage":{"input_tokens":4,"output_tokens":3}}}

@@ -103,7 +103,13 @@ class Command(unittest.TestCase):
         self.assertEqual(json.loads(result.stdout), {"files": files, "inserted_turns": inserted, "pending_files": 0})
 
     def refused(self, result, word, ordinal):
-        self.assertEqual((result.returncode, result.stdout), (1, ""), result.stderr)
+        """One refusal line. One that stops the run exits 1 with no success line; a file's own exits 3."""
+        if ordinal == 0 or word == "INVALID_DATABASE":
+            self.assertEqual((result.returncode, result.stdout), (1, ""), result.stderr)
+        else:
+            self.assertEqual(result.returncode, 3, result.stderr)
+            self.assertEqual(result.stdout.count("\n"), 1)
+            self.assertEqual(json.loads(result.stdout)["refused_files"], {word: 1})
         self.assertEqual(result.stderr.count("\n"), 1, result.stderr)
         start = f"ingest refused: {word} file={ordinal}: "
         self.assertTrue(result.stderr.startswith(start), result.stderr)
@@ -379,8 +385,8 @@ class Refusals(Command):
         self.refused(result, "INVALID_LINE", 2)
         for text in (str(self.work), "b.jsonl", "private-text", "demo-c"):
             self.assertNotIn(text, result.stderr)
-        self.assertEqual(self.query("SELECT session_key FROM sessions"), [("session:a",)])
-        self.assertEqual(self.query("SELECT session_key FROM turns"), [("session:a",)])
+        self.assertEqual(self.query("SELECT session_key FROM sessions"), [("session:a",), ("session:c",)])
+        self.assertEqual(self.query("SELECT session_key FROM turns"), [("session:a",), ("session:c",)])
 
     def test_a_line_over_the_limit(self):
         for name, data in (

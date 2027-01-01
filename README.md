@@ -23,7 +23,7 @@ The database is a SQLite file with two tables, `sessions` and `turns`. The comma
 
 Compressed Codex files (`.jsonl.zst`) are read too, and need Python 3.14 or later built with zstd.
 
-Success prints one JSON line with `files`, `inserted_turns` and `pending_files`. A refusal stops the run at the first file it cannot count; files stored before it stay stored. Claude resume and compaction records add no call and no tokens. `docs/spec.md` has the refusal words, the counting rules and, under "Command", which described behaviour is built.
+Success prints one JSON line with `files`, `inserted_turns` and `pending_files`. A file it cannot count is refused on its own line on standard error and left unstored, and the run goes on: it then ends with exit 3 and the success line has one more key, `refused_files`, reason word to count. A refusal that is not one file's own (such as a database that cannot be written) stops the run with exit 1; files stored before it stay stored. Claude resume and compaction records add no call and no tokens. `docs/spec.md` has the refusal words, the counting rules and, under "Command", which described behaviour is built.
 
 ## Layout
 

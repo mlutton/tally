@@ -351,14 +351,14 @@ class Unlinked(Sources):
 
 
 class Unreadable(Sources):
-    def test_a_new_child_with_an_unreadable_sidecar_stops_the_run(self):
+    def test_a_new_child_with_an_unreadable_sidecar_is_refused(self):
         self.parent()
         self.child()
         self.closed(self.sidecar())
         self.refused(self.ingest(), "IO_ERROR", 2)
         self.assertEqual(self.parents(), {LINKED: None})
 
-    def test_a_stored_child_with_an_unreadable_sidecar_stops_the_run(self):
+    def test_a_stored_child_with_an_unreadable_sidecar_is_refused(self):
         self.parent()
         self.child()
         self.ran(2, 2)

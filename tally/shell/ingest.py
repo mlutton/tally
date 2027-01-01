@@ -66,6 +66,7 @@ from tally.core.records import (
     Source,
     StopBeforeLine,
     Summary,
+    admit_file_name,
     decode_line,
     other_form,
     plain_name,
@@ -287,7 +288,7 @@ def read_claude_parent(
 
     The candidate is the core's: the session's main file, or the file the sidecar's `parentAgentId` names
     in the child's own folder. `scans` keeps each parent file's invocations, so one dict reads a parent
-    file at most once.
+    file at most once. A parent file that is refused gives no link; an `OSError` on it is raised.
     """
     sidecar = _read_sidecar(source_file)
     if sidecar is None:
@@ -307,7 +308,10 @@ def read_claude_parent(
     else:
         parent_file = source_file.with_name(candidate.file_stem + ".jsonl")
     if parent_file not in scans:
-        scans[parent_file] = _agent_invocations(parent_file)
+        try:
+            scans[parent_file] = _agent_invocations(parent_file)
+        except Refused:
+            scans[parent_file] = ()  # the parent's own refusal is not the child's
     facts = IdentityFacts(layout.parent_folder_id, None, None, False, None)
     key = _unwrap(session_identity("claude", candidate, facts)).key
     return claude_parent(key, tool_use_id, scans[parent_file])
@@ -454,6 +458,7 @@ def _read_file(
     file_key = _file_key(source, path)
     saved = sql.saved_progress(store, source, file_key)
     saved_key, progress = (None, None) if saved is None else saved
+    _unwrap(admit_file_name(source, layout.file_stem, saved is not None))
     observed = ObservedFile(
         file_key,
         facts.st_dev,

@@ -85,7 +85,8 @@ class Rollouts(baseline.Command):
 
     def refused(self, code, ordinal=1):
         result = self.ingest()
-        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertEqual(result.returncode, 3, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["refused_files"], {code: 1})
         self.assertTrue(result.stderr.startswith(f"ingest refused: {code} file={ordinal}: "), result.stderr)
 
     def rows(self, query):
@@ -302,11 +303,12 @@ class WithoutZstd(Rollouts):
             return
         self.assertTrue(hasattr(ingest, "zstd"), "ingest.zstd is missing")
         arguments = ["ingest", "--source", "codex", "--root", str(self.root), "--db", str(self.db)]
-        errors = io.StringIO()
+        errors, output = io.StringIO(), io.StringIO()
         with mock.patch.object(ingest, "zstd", None), contextlib.redirect_stderr(errors):
-            with contextlib.redirect_stdout(io.StringIO()):
+            with contextlib.redirect_stdout(output):
                 status = cli.main(arguments)
-        self.assertEqual(status, 1)
+        self.assertEqual(status, 3)
+        self.assertEqual(json.loads(output.getvalue())["refused_files"], {"NEEDS_ZSTD": 1})
         self.assertTrue(errors.getvalue().startswith("ingest refused: NEEDS_ZSTD file=1: "), errors.getvalue())
 
     def test_plain_files_alone_need_no_zstd(self):

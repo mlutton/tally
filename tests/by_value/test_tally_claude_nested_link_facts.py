@@ -370,13 +370,18 @@ class ScansAndRefusals(Sources):
         self.assertEqual(len(inspect.signature(ingest.read_claude_parent).parameters), 3)
         return ingest.read_claude_parent(child, layout, scans)
 
-    def test_an_unreadable_parent_agent_file_sorting_after_its_child_stops_at_the_child(self):
+    def test_an_unreadable_parent_agent_file_sorting_after_its_child_refuses_both(self):
         self.parent(data=parent_line(ids=("t1",)))
         self.child("a", data=child_line("s", "a", "m-a"))
         self.sidecar(sidecar_bytes("t1", "b"), agent="a")
         unreadable = self.put("s/subagents/agent-b.jsonl", parent_line(ids=("t1",)))
         self.closed(unreadable)
-        self.refused(self.ingest(), "IO_ERROR", 2)
+        result = self.ingest()
+        self.assertEqual(result.returncode, 3, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["refused_files"], {"IO_ERROR": 2})
+        self.assertEqual(
+            [line.split(": ")[1] for line in result.stderr.splitlines()], ["IO_ERROR file=2", "IO_ERROR file=3"]
+        )
         self.assertEqual(self.query("SELECT session_key, parent_session_key FROM sessions"), [(LINKED, None)])
 
     def test_two_children_naming_one_parent_agent_share_one_scan(self):
